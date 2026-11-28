@@ -1,182 +1,128 @@
 ![Glacier.ML Banner](assets/banner.jpg)
 
-# 🧠 Glacier.ML
+# Glacier.ML
 
+[![CI](https://github.com/ian-cowley/Glacier.ML/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ian-cowley/Glacier.ML/actions/workflows/dotnet.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)](https://dotnet.microsoft.com/)
-[![Native AOT](https://img.shields.io/badge/Native%20AOT-Ready-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
-[![NuGet Version](https://img.shields.io/nuget/v/Glacier.ML.svg)](https://www.nuget.org/packages/Glacier.ML/)
-[![Ecosystem](https://img.shields.io/badge/Glacier-Ecosystem-blue)](https://github.com/ian-cowley)
-[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-66fcf1.svg)](https://glaciersoftware.dev/)
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Support-orange.svg?logo=buy-me-a-coffee)](https://buymeacoffee.com/glaciersoftware)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)
+![NativeAOT](https://img.shields.io/badge/NativeAOT-Compatible-brightgreen.svg)
 
-> **Hardware-Accelerated Classical Machine Learning Engine for C# .NET 10**
-
-`Glacier.ML` is a pure C# .NET 10 classical machine learning engine engineered for extreme throughput, zero-heap allocations on hot estimation paths, and zero-copy ingestion directly from Apache Arrow columnar data structures (`Glacier.Polaris`). It serves as Pillar 2 of the unified **Glacier .NET 10 High-Performance Ecosystem**.
+`Glacier.ML` is a native C# machine learning library for .NET 10. It runs classical supervised and unsupervised algorithms directly on pinned 2D feature matrices or zero-copy `Glacier.Polaris` DataFrame columns, with multi-core CPU SIMD vectorization and optional bare-metal NVIDIA CUDA offload for K-Means clustering and vector arithmetic.
 
 ---
 
-## 🚀 Key Highlights
+## Install
 
-- **Hardware-Accelerated Kernels**: Saturated vectorization using `Vector512<float>`, `Vector256<float>`, `Vector128<float>`, and `AdvSimd` for dot products, squared Euclidean distances, and vector reductions.
-- **Bare-Metal GPU Acceleration**: Direct P/Invoke CUDA Driver execution (`nvcuda.dll`) offloading K-Means cluster assignment (`kmeans_assign_fp32`) and persistent ring-buffer vector kernels (`VectorAdd` / `VectorFma`, `>= 65,536` elements under `Auto`) to NVIDIA GPUs (`sm_75+`) without CUDA SDK runtime dependencies, with automatic SIMD CPU fallback.
-- **Dynamic Hardware Target Scaling**: Select between `GpuTarget.Auto`, `GpuTarget.Nvidia`, and `GpuTarget.Cpu` dynamically based on batch sizes and hardware availability (`GpuTarget.Amd` and `GpuTarget.DualGpu` throw `NotSupportedException` in `Glacier.ML`).
-- **4-Way Unrolled Histogram Splitting**: Breaks CPU write-port read-after-write (RAW) dependency hazards with stack-allocated sub-histograms residing entirely in L1d cache.
-- **Pure Zero-Allocation Inference**: `PredictRow(ReadOnlySpan<float>)` executes in **< 360 nanoseconds** without touching the managed heap or triggering garbage collection.
-- **Multi-Core Parallelism**: Trains Random Forest ensembles and assigns KMeans clusters across all logical CPU cores and GPU streaming multiprocessors without GIL bottlenecks.
-- **Zero-Copy Columnar Interop**: Directly train and preprocess `Glacier.Polaris` DataFrames and writable columnar `FeatureMatrix` buffers without data duplication.
-- **Native AOT Ready**: 100% compatible with Ahead-of-Time compilation (`IsAotCompatible=true`) for microsecond cold starts and single-file native binaries.
+```bash
+dotnet add package Glacier.ML
+```
 
----
+Or build from source:
 
-## 📊 Performance Benchmarks
-
-*Benchmarked on .NET 10.0 (x64 AVX-512 24 logical cores vs. NVIDIA GeForce RTX 4060 Laptop GPU sm_89)*
-
-| Operation | Dataset / Configuration | Scikit-Learn (Python) | Glacier.ML (CPU) | Glacier.ML (Bare-Metal GPU) | Speedup vs Python |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **KMeans Batch Predict** | 100,000 samples × 8 features | ~42 ms | 5.6 ms | **< 1.0 ms (0.5 ms)** | **> 80x** |
-| **KMeans Batch Predict (Fleet)** | 50,000 samples × 10 features | 0.80 ms (62.3M/s) | **0.46 ms (109.9M/s)** | — | **1.76x faster** |
-| **KMeans Fit** | 100,000 rows × 8 features ($k=8$, 20 iters) | ~680 ms | 180 ms | **127 ms** | **5.3x** |
-| **FastLinearRegression Inference** | 100,000 samples | ~35 ms | **6 ms** | — *(CPU SIMD)* | **5.8x** |
-| **FastPCA Covariance ($X^T X$)** | 100,000 samples × 64 dims | ~120 ms | **35 ms** | — *(CPU SIMD)* | **3.4x** |
-| **FastPCA 3D Projection** | 100,000 samples | ~45 ms | **18 ms** | — *(CPU SIMD)* | **2.5x** |
-| **Random Forest Fit** | 100,000 rows, 50 trees, depth 8 | ~14,200 ms | **3,603 ms** | — | **3.9x** |
-| **Single-Sample Inference** | Zero-alloc `PredictRow` | ~150,000 ns | **352 ns** | — | **426x** |
-
----
-
-## 🛠️ Architecture Overview
-
-```mermaid
-graph TD
-    A[Polaris DataFrame / Arrow RecordBatch] -->|Zero-Copy Pointers| B[FeatureMatrix Contiguous / Columnar Memory]
-    B --> C[Preprocessing: StandardScaler / MinMaxScaler / OneHot]
-    C --> D[SIMD & Bare-Metal CUDA Kernels]
-    D --> E1[FastRandomForest / FastDecisionTree: 4-Way L1d Histograms]
-    D --> E2[KMeans: Vector512 / CUDA Distance Sinks]
-    D --> E3[FastLogisticRegression: FMA Vectorized Dot Products]
-    E1 --> F[Sub-Microsecond Zero-Allocation Predict]
-    E2 --> F
-    E3 --> F
+```bash
+git clone https://github.com/ian-cowley/Glacier.ML.git
+cd Glacier.ML
+dotnet test Glacier.ML.slnx -c Release
 ```
 
 ---
 
-## 💻 Quick Start
+## Quick Start
 
-### 1. Training a Multi-Threaded Random Forest
-```csharp
-using Glacier.ML.Core;
-using Glacier.ML.Trees;
+Train and evaluate directly on a `FeatureMatrix`:
 
-// Initialize contiguous pinned feature matrix
-using var features = new FeatureMatrix(100_000, 8);
-float[] targets = LoadLabels();
-
-// Train 50 trees concurrently across all CPU cores
-var forest = new FastRandomForest(numTrees: 50, maxDepth: 8);
-forest.Fit(features, targets);
-
-// Zero-allocation single-sample inference (< 400 ns)
-ReadOnlySpan<float> sample = features.GetRow(0);
-float prediction = forest.PredictRow(sample);
-float probability = forest.PredictProbability(sample);
-```
-
-### 2. Bare-Metal GPU KMeans Clustering
 ```csharp
 using Glacier.ML.Clustering;
 using Glacier.ML.Core;
+using Glacier.ML.Trees;
 
-// Automatically selects NVIDIA GPU or AVX-512 CPU
-var kmeans = new KMeans(k: 16, maxIterations: 20, target: GpuTarget.Auto);
+using var features = new FeatureMatrix(rows: 10_000, cols: 8);
+float[] targets = new float[10_000];
+var rng = new Random(42);
+
+for (int r = 0; r < 10_000; r++)
+{
+    float sum = 0f;
+    for (int c = 0; c < 8; c++)
+    {
+        float val = (float)rng.NextDouble() * 100f;
+        features.SetValue(r, c, val);
+        sum += val;
+    }
+    targets[r] = sum > 400f ? 1.0f : 0.0f;
+}
+
+var forest = new FastRandomForest(numTrees: 50, maxDepth: 8);
+forest.Fit(features, targets);
+
+float[] predictions = new float[10_000];
+forest.Predict(features, predictions);
+Console.WriteLine($"Accuracy: {Metrics.Accuracy(targets, predictions):P2}");
+
+var kmeans = new KMeans(k: 8, maxIterations: 20, target: GpuTarget.Auto);
 kmeans.Fit(features);
-
-int[] assignments = new int[features.Rows];
-// Predict on 100,000 samples in < 1 ms via bare-metal GPU kernel
-kmeans.Predict(features, assignments);
 ```
 
-### 3. Polaris DataFrame Direct Integration
+Zero-copy training directly from a `Glacier.Polaris` `DataFrame`:
+
 ```csharp
 using Glacier.ML.Interop;
 using Glacier.Polaris;
 
-// Directly fit models on Polaris DataFrames
-var forest = df.FitRandomForest(
-    targetColumn: "churn", 
-    featureColumns: new[] { "age", "balance", "tenure", "score" },
-    numTrees: 100
-);
-
-var kmeans = df.FitKMeans(
-    featureColumns: new[] { "x", "y", "z" }, 
-    k: 4
-);
-```
-
-### 4. Persistent Ring Buffer Megakernel Dispatch
-```csharp
-using Glacier.ML.Compute;
-using Glacier.ML.Core;
-
-// Dispatches VectorAdd or VectorFma directly to the persistent GPU ring buffer worker when available,
-// bypassing per-call cuLaunchKernel launch latency with automatic AVX-512 / AVX2 fallback
-GpuMlAccelerator.VectorAdd(aSpan, bSpan, outSpan, GpuTarget.Auto);
-GpuMlAccelerator.VectorFma(aSpan, bSpan, outSpan, scalar: -0.05f, GpuTarget.Auto);
+// Non-null float columns share Polaris Series memory directly without copying
+var forest = df.FitRandomForest("label", ["f1", "f2", "f3"], numTrees: 100, maxDepth: 8);
+var clusters = df.FitKMeans(["x", "y"], k: 8);
+var pca = df.FitPCA(["f1", "f2", "f3"], nComponents: 2);
 ```
 
 ---
 
-## 🧪 Testing & Verification
+## What You Can Do
 
-Run the comprehensive unit test suite:
-```bash
-dotnet test tests/Glacier.ML.Tests/Glacier.ML.Tests.csproj -c Release
-```
-
-Run the live interactive benchmark demo:
-```bash
-dotnet run --project samples/Glacier.ML.Demo/Glacier.ML.Demo.csproj -c Release
-```
+- **Zero-Copy Tabular Interop:** Wrap pinned row-major `float[]` buffers, unmanaged native pointers, or non-null `Glacier.Polaris` `Series<float>` columns in `FeatureMatrix` (`PolarisNullHandling` lets you throw on nulls or materialize `0.0f` / `NaN` sentinels).
+- **Preprocessing & Encoding:** Standardize with `StandardScaler` (`z = (x - u) / s`), rescale with `MinMaxScaler`, and encode integer or string categories via `OneHotEncoder`.
+- **Tree Ensembles:** Train binary `FastDecisionTree` and multi-threaded `FastRandomForest` models using flat `DecisionTreeNode` arrays for `0.0 B/op` single-row inference.
+- **Linear Models & Decomposition:** Solve Ordinary Least Squares and Ridge regression (`FastLinearRegression`) using double-precision normal equations + Cholesky/Jacobi fallback, fit binary `FastLogisticRegression`, and extract orthogonal principal components with `FastPCA`.
+- **Hardware-Accelerated Clustering:** Fit `KMeans` (`k-means++` initialization, Lloyd iterations, and batched assignment) across AVX-512 / AVX2 CPU cores or NVIDIA CUDA (`GpuTarget.Nvidia` / `GpuTarget.Auto`).
 
 ---
 
-## 🌐 Ecosystem Cross-References
+## Platform & Compatibility
 
-`Glacier.ML` seamlessly connects across the Glacier High-Performance Computing Ecosystem:
-- **[Glacier.Polaris](https://github.com/ian-cowley/PolarsPlus)**: Columnar data engine providing zero-copy features to Glacier.ML.
-- **[Glacier.Gpu](https://github.com/ian-cowley/Glacier.Gpu)**: Bare-metal CUDA/HIP driver bindings and persistent ring-buffer megakernels.
-- **[Glacier.Tensor](https://github.com/ian-cowley/Glacier.Tensor)**: Strided N-D tensors and autograd for deep learning.
-- **[Glacier.Serve](https://github.com/ian-cowley/Glacier.Serve)**: Sub-millisecond Native AOT model serving microservices.
+- **Runtime:** .NET 10 (`net10.0`), Native AOT compatible (`IsAotCompatible=true`).
+- **CPU Acceleration:** AVX-512F, AVX2/FMA, and `Vector128` (SSE / ARM64 NEON) intrinsics via `System.Runtime.Intrinsics`.
+- **GPU Acceleration:** Direct PTX offload via `Glacier.Gpu` (`nvcuda.dll` / `libcuda.so`) for `KMeans` assignment and `GpuMlAccelerator` persistent ring-buffer vector ops (`VectorAdd`, `VectorFma`). Operations implemented solely on CPU SIMD (`FastLinearRegression`, `FastLogisticRegression`, `FastPCA`, `FastDecisionTree`, `FastRandomForest`) throw `NotSupportedException` if forced to `GpuTarget.Nvidia`; `GpuTarget.Amd` and `GpuTarget.DualGpu` are reserved enum values and currently unsupported.
 
 ---
 
-## 🆕 What's New in v1.1.1
+## Benchmarks
 
-- **Hardened Numerical & Algorithm Core** — Histogram-backed `SplitFinder`, empty-cluster relocation/preservation and safe `PredictRow` bounds in `KMeans`, double-precision covariance + Symmetric Cyclic Jacobi eigendecomposition in `FastPCA`, true zero-bias OLS + double Cholesky/Jacobi pseudoinverse in `FastLinearRegression`, and strict Polaris `ValidityMask` null handling (`PolarisNullHandling`).
-- **Honest GPU Scope & Safe CUDA Driver Lifecycle** — `GpuMlAccelerator` validates every `CuDriver` return code, uses overflow-safe `long`/`nuint` sizes, rolls back partial `EnsureVectorBuffers` pinned allocations, dispatches `Auto` ring-buffer ops at `>= 65,536` elements, and explicitly throws `NotSupportedException` for unsupported GPU targets.
-- **Strict Native AOT & Standalone CI** — Full `IsAotCompatible` + `TreatWarningsAsErrors` verification, conditional `ProjectReference`/`PackageReference` support (`Glacier.Polaris 1.2.6`, `Glacier.Gpu 1.2.1`), and `[Trait("Hardware", "Gpu")]` test filtering.
+Measured in `Release` on Windows 11 with an AMD Ryzen AI 9 HX 370 (AVX-512) and NVIDIA GeForce RTX 4060 Laptop GPU (`8 GB` VRAM, `sm_89`). Reproduce with `dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.csproj -c Release`:
 
----
+| Workload | Configuration | Fit / Train | Batch Predict / Transform | Throughput |
+| :--- | :--- | ---: | ---: | ---: |
+| `KMeans` (CPU AVX-512) | 1M samples, D=8, K=8, 10 iters | 87.785 ms | — | 113,915,197 samples/s |
+| `KMeans` (CPU vs RTX 4060) | 100k samples, D=8, K=8, 20 iters | 24.974 ms / 18.132 ms | 0.575 ms / 0.431 ms | 173.8M / 231.8M rows/s |
+| `FastRandomForest` | 50k samples, D=8, 20 trees, depth 6 | 76.100 ms | 29.686 ms | 1,684,318 rows/s (`0.251 us` single) |
+| `FastLinearRegression` | 100k samples, D=8 | 1.800 ms | 0.498 ms | 200,682,320 rows/s |
+| `FastLogisticRegression` | 50k samples, D=8, 50 epochs | 31.118 ms | 0.201 ms | 249,128,052 rows/s |
+| `FastPCA` | 100k samples, D=8 -> 3 components | 1.117 ms | 1.452 ms | 68,875,267 rows/s |
 
-## Credits
-
-Developed by Ian Cowley and Antigravity (Google DeepMind).
-
----
-
-## 📜 License
-Licensed under the [MIT License](LICENSE). Copyright (c) 2026 Ian Cowley.
+See [the full benchmark suite](docs/benchmarks.md) for all configurations and `--bdn` BenchmarkDotNet instructions.
 
 ---
 
-## ❄️ Glacier Ecosystem & Support
+## Documentation
 
-Part of the **[Glacier Ecosystem](https://glaciersoftware.dev/)** — high-performance, zero-allocation developer tooling and data engines natively built for modern C# and .NET 10.
+- [User Manual](docs/manual.md) — Complete API reference for `FeatureMatrix`, preprocessing, estimators, Polaris interop, and GPU targeting
+- [Architecture](docs/architecture.md) — Memory layouts, SIMD kernels, CUDA ring-buffer dispatch, and tree storage
+- [Benchmarks](docs/benchmarks.md) — Hardware specification, reproduction commands, and full Release results
+- [Changelog](CHANGELOG.md) — Version history and release notes
 
-* 🌐 **Website & Documentation**: [glaciersoftware.dev](https://glaciersoftware.dev/)
-* ☕ **Buy Me a Coffee**: [buymeacoffee.com/glaciersoftware](https://buymeacoffee.com/glaciersoftware)
-* ❤️ **GitHub Sponsors**: [github.com/sponsors/ian-cowley](https://github.com/sponsors/ian-cowley)
-* 🐙 **All Repositories**: [github.com/ian-cowley](https://github.com/ian-cowley)
+---
+
+## License & Credits
+
+Licensed under the [MIT License](LICENSE).
+
+Developed by Ian Cowley, Antigravity (Google DeepMind) and Claude.
