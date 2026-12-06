@@ -2,6 +2,10 @@
 
 All notable changes to `Glacier.ML` are documented here.
 
+## v1.1.2
+
+- Aligned `Glacier.Gpu` (`1.3.0`) and `Glacier.Polaris` (`1.2.7`) package dependencies.
+
 ## v1.1.1
 
 - Added `Vector256` and `Vector128` SIMD K-Means centroid distance kernels for `D = 2` and `D = 3`.

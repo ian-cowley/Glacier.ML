@@ -3,8 +3,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.1.1</Version>
-    <PackageReleaseNotes>v1.1.1: Vector256/Vector128 SIMD KMeans D=2/D=3 centroid kernels, tree feature subsampling fixes, and aligned Gpu/Polaris dependencies.</PackageReleaseNotes>
+    <Version>1.1.2</Version>
+    <PackageReleaseNotes>v1.1.2: Aligned Glacier.Gpu 1.3.0 and Glacier.Polaris 1.2.7 dependencies.</PackageReleaseNotes>
     <PackageId>Glacier.ML</PackageId>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier</Company>
