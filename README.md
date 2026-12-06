@@ -81,8 +81,8 @@ var pca = df.FitPCA(["f1", "f2", "f3"], nComponents: 2);
 
 - **Zero-Copy Tabular Interop:** Wrap pinned row-major `float[]` buffers, unmanaged native pointers, or non-null `Glacier.Polaris` `Series<float>` columns in `FeatureMatrix` (`PolarisNullHandling` lets you throw on nulls or materialize `0.0f` / `NaN` sentinels).
 - **Preprocessing & Encoding:** Standardize with `StandardScaler` (`z = (x - u) / s`), rescale with `MinMaxScaler`, and encode integer or string categories via `OneHotEncoder`.
-- **Tree Ensembles:** Train binary `FastDecisionTree` and multi-threaded `FastRandomForest` models using flat `DecisionTreeNode` arrays for `0.0 B/op` single-row inference.
-- **Linear Models & Decomposition:** Solve Ordinary Least Squares and Ridge regression (`FastLinearRegression`) using double-precision normal equations + Cholesky/Jacobi fallback, fit binary `FastLogisticRegression`, and extract orthogonal principal components with `FastPCA`.
+- **Tree Ensembles & GBDT:** Train binary `FastDecisionTree`, multi-threaded `FastRandomForest`, and shallow histogram Newton gradient-boosted `FastGradientBoostedClassifier` models (with `initScores`, L1/L2 leaf regularization, subsampling, and early stopping) using flat `DecisionTreeNode` arrays for `0.0 B/op` single-row inference.
+- **Linear Models & Decomposition:** Solve Ordinary Least Squares and Ridge regression (`FastLinearRegression`) using double-precision normal equations + Cholesky/Jacobi fallback, fit binary `FastLogisticRegression` or base-logit-offset `ResidualLogisticRegression` (L-BFGS), and extract orthogonal principal components with `FastPCA`.
 - **Hardware-Accelerated Clustering:** Fit `KMeans` (`k-means++` initialization, Lloyd iterations, and batched assignment) across AVX-512 / AVX2 CPU cores or NVIDIA CUDA (`GpuTarget.Nvidia` / `GpuTarget.Auto`).
 
 ---
