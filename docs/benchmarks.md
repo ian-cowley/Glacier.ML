@@ -35,10 +35,10 @@ dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.cspr
 
 | Workload | Dimensions (`D`) | Clusters (`K`) | Total Fit Time (10 iters) | Time / Iteration | Throughput |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| 50,000 samples | 8 | 8 | 9.543 ms | 0.954 ms | 52,396,072 samples/s |
-| 1,000,000 samples | 8 | 8 | 87.785 ms | 8.778 ms | 113,915,197 samples/s |
-| Spatial 2D (500,000 samples) | 2 | 4 | 132.663 ms | 13.266 ms | 37,689,342 samples/s |
-| Spatial 3D (500,000 samples) | 3 | 8 | 43.971 ms | 4.397 ms | 113,712,603 samples/s |
+| 50,000 samples | 8 | 8 | 10.526 ms | 1.053 ms | 47,499,620 samples/s |
+| 1,000,000 samples | 8 | 8 | 105.624 ms | 10.562 ms | 94,675,184 samples/s |
+| Spatial 2D (500,000 samples) | 2 | 4 | 45.578 ms | 4.558 ms | 109,703,253 samples/s |
+| Spatial 3D (500,000 samples) | 3 | 8 | 44.503 ms | 4.450 ms | 112,350,966 samples/s |
 
 ---
 
@@ -46,8 +46,8 @@ dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.cspr
 
 | Target | Fit Time | Batch Predict Time | Predict Throughput |
 | :--- | ---: | ---: | ---: |
-| CPU AVX-512 (`GpuTarget.Cpu`) | 24.974 ms | 0.575 ms | 173,792,145 rows/s |
-| NVIDIA RTX 4060 (`GpuTarget.Nvidia`) | 18.132 ms | 0.431 ms | 231,803,431 rows/s |
+| CPU AVX-512 (`GpuTarget.Cpu`) | 25.498 ms | 0.560 ms | 178,475,817 rows/s |
+| NVIDIA RTX 4060 (`GpuTarget.Nvidia`) | 18.087 ms | 0.432 ms | 231,535,078 rows/s |
 
 ---
 
@@ -55,11 +55,15 @@ dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.cspr
 
 | Estimator / Kernel | Dataset / Configuration | Fit Time | Predict / Transform Time | Throughput & Allocations |
 | :--- | :--- | ---: | ---: | :--- |
-| `FastRandomForest` (`Fit` / `Predict`) | 50,000 samples, 20 trees, `maxDepth=6` | 76.100 ms | 29.686 ms | 657,035 rows/s Fit; 1,684,318 rows/s Predict |
-| `FastRandomForest.PredictRow` | Single-row loop (100,000 calls) | — | 0.251 us/row | 0.0 B/op allocated |
-| `FastLinearRegression` | 100,000 samples (`alpha=0.01f`) | 1.800 ms | 0.498 ms | 200,682,320 rows/s Predict |
-| `FastLogisticRegression` | 50,000 samples, 50 epochs | 31.118 ms | 0.201 ms | 249,128,052 rows/s Predict |
-| `FastPCA` | 100,000 samples, 8 -> 3 components | 1.117 ms | 1.452 ms | 68,875,267 rows/s Transform |
+| `FastRandomForest` (`Fit` / `Predict`) | 50,000 samples, 20 trees, `maxDepth=6` | 103.799 ms | 31.158 ms | 481,698 rows/s Fit; 1,604,724 rows/s Predict |
+| `FastRandomForest.PredictRow` | Single-row loop (100,000 calls) | — | 0.252 us/row | 0.0 B/op allocated |
+| `FastLinearRegression` | 100,000 samples (`alpha=0.01f`) | 1.382 ms | 0.374 ms | 267,379,679 rows/s Predict |
+| `FastLogisticRegression` | 50,000 samples, 50 epochs | 34.787 ms | 0.197 ms | 254,452,926 rows/s Predict |
+| `ResidualLogisticRegression` | 50,000 samples, `L2=25.0`, L-BFGS (15 iters) | 9.892 ms | 3.735 ms | 5,054,436 rows/s Fit (2,417.7 KB); 13,386,522 rows/s Predict (88 B); 98.59% train acc |
+| `ResidualLogisticRegression.PredictProbability` | Single-row loop (100,000 calls) | — | 0.0117 us/row | 0.0 B/op allocated |
+| `FastGradientBoostedClassifier` | 50,000 samples, 40 trees, `maxDepth=3`, `numLeaves=7`, `maxBins=64` | 132.786 ms | 24.424 ms | 376,545 rows/s Fit (4.53 MB); 2,047,167 rows/s Predict (0 B); 88.23% train acc |
+| `FastGradientBoostedClassifier.PredictRawMargin` | Single-row loop (100,000 calls) | — | 0.0935 us/row | 0.0 B/op allocated |
+| `FastPCA` | 100,000 samples, 8 -> 3 components | 1.192 ms | 1.480 ms | 67,585,834 rows/s Transform |
 
 ---
 
@@ -67,7 +71,7 @@ dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.cspr
 
 | Implementation | Time / Call | Throughput | Speedup vs Scalar |
 | :--- | ---: | ---: | ---: |
-| Scalar Accumulation Loop | 0.362 ms | 2,759,541,806 elems/s | 1.00x |
-| `HistogramKernels.BuildHistogram` (4-Way Unrolled) | 0.418 ms | 2,391,263,280 elems/s | 0.87x |
+| Scalar Accumulation Loop | 0.404 ms | 2,475,891,011 elems/s | 1.00x |
+| `HistogramKernels.BuildHistogram` (4-Way Unrolled) | 0.320 ms | 3,125,928,010 elems/s | 1.26x |
 
-*Note: On Zen 5 (Ryzen AI 9 HX 370), single-array scalar accumulation already saturates L1 store forwarding at ~2.76B elements/sec; the 4-way split accumulator trades slightly higher instruction overhead to avoid store-to-load forwarding stalls on older microarchitectures when duplicate bin indices repeat consecutively.*
+*Note: `ResidualLogisticRegression` runs parallel L-BFGS objective/gradient passes when `n >= 16,384` and fits `PredictProbability` in scalar `0.0 B/op` per-row inference. `FastGradientBoostedClassifier` quantizes continuous columns into 64 bins once up front and traverses contiguous `DecisionTreeNode[]` arrays at `0.0 B/op` during `PredictRawMargin`.*

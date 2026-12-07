@@ -11,8 +11,8 @@ flowchart LR
     Polaris["Glacier.Polaris DataFrame"] -->|ToFeatureMatrix zero-copy| FM["FeatureMatrix (Row-Major Pinned or Columnar)"]
     Raw["float[] / float*"] --> FM
     FM --> Pre["StandardScaler / MinMaxScaler / OneHotEncoder"]
-    FM --> Lin["FastLinearRegression / FastLogisticRegression / FastPCA"]
-    FM --> Tree["FastDecisionTree / FastRandomForest (Flat Node Array)"]
+    FM --> Lin["FastLinearRegression / FastLogisticRegression / ResidualLogisticRegression / FastPCA"]
+    FM --> Tree["FastDecisionTree / FastRandomForest / FastGradientBoostedClassifier (Flat Node Array)"]
     FM --> KM["KMeans (D=2, D=3, Arbitrary D)"]
     KM -->|GpuTarget.Cpu / Auto| SIMD["KMeansKernels (AVX-512 / AVX2 / NEON)"]
     KM -->|GpuTarget.Nvidia / Auto| CUDA["GpuMlAccelerator (PTX + Persistent Ring Buffer)"]
@@ -33,11 +33,13 @@ flowchart LR
 1. **K-Means (`KMeansKernels`):**
    - Low-dimensional fast paths for `D = 2` and `D = 3` unroll Euclidean distance across `Vector256` / `Vector128` centroid registers.
    - `PredictBatchDecomposed` precomputes $\|c_k\|^2$ (`CentroidNormsSq`) and uses triangle-inequality / dot-product decomposition for higher dimensions.
-2. **Linear Algebra & Regularization (`LinearKernels`, `SymmetricEigenSolver`):**
+2. **Linear Algebra, Regularization & L-BFGS (`LinearKernels`, `SymmetricEigenSolver`, `ResidualLogisticRegression`):**
    - `FastLinearRegression` and `FastPCA` accumulate Gram/covariance sums in `double` precision to prevent catastrophic cancellation in float32, then solve via Cholesky factorization or fall back to a Cyclic Jacobi eigensolver (`SymmetricEigenSolver.SolveDescending`) for rank-deficient inputs.
-3. **Histogram Tree Splitting (`HistogramKernels`, `SplitFinder`):**
-   - Discretizes continuous features into 256 bins (`byte[]`) and evaluates Gini impurity splits across flat sample-index partitions so `FastRandomForest` never allocates sub-matrices during bootstrap sampling.
-   - Trained trees pack into a contiguous `DecisionTreeNode[]` array (value struct with feature index, threshold, left/right child indices, or leaf value) for `0.0 B/op` `PredictRow` traversal.
+   - `ResidualLogisticRegression` standardizes selected rows into a contiguous `float[]` buffer once, evaluates the offset log-loss objective and gradient in parallel (`n >= 16,384`), and converges via two-loop L-BFGS with Armijo backtracking.
+3. **Histogram Tree Splitting & GBDT (`HistogramKernels`, `SplitFinder`, `FastGradientBoostedClassifier`):**
+   - `FastDecisionTree` and `FastRandomForest` discretize continuous features into 256 bins (`byte[]`) and evaluate Gini impurity splits across flat sample-index partitions so `FastRandomForest` never allocates sub-matrices during bootstrap sampling.
+   - `FastGradientBoostedClassifier` builds per-column quantile bin thresholds once (sampling up to `65,536` rows per column), accumulates first- and second-order Newton gradients (`grad`, `hess`), applies L1 soft-thresholding (`_regAlpha`) and L2 leaf damping (`_regLambda`) via leaf-wise best-first splitting, and optionally truncates to `BestIteration` via validation log-loss early stopping.
+   - Trained trees in all tree models pack into contiguous `DecisionTreeNode[]` arrays (value struct with feature index, threshold, left/right child indices, or leaf value) for `0.0 B/op` single-row traversal.
 
 ---
 

@@ -128,6 +128,33 @@ float p = clf.PredictProbability(row);   // Sigmoid probability in (0, 1)
 float label = clf.PredictRow(row);
 ```
 
+### `ResidualLogisticRegression`
+
+L2-regularized binary logistic regression trained on top of per-sample base logit offsets (`baseLogits`):
+
+$$P(y = 1 \mid x, b_0) = \sigma\!\left(b_0 + \text{Bias} + \sum_j \text{Weights}[j] \cdot \frac{x_j - \text{FeatureMeans}[j]}{\text{FeatureStds}[j]}\right)$$
+
+Solved via L-BFGS (`historySize = 10` by default) with Armijo backtracking line search (`c1 = 1e-4`, up to 32 halving steps). Optional `sampleIndices` allows subset training without materializing a sliced `FeatureMatrix`.
+
+```csharp
+var resLog = new ResidualLogisticRegression(
+    l2Regularization: 25.0,
+    maxIterations: 300,
+    tolerance: 1e-6,
+    historySize: 10,
+    standardize: true);
+
+resLog.Fit(features, targets, baseLogits: priorLogits, sampleIndices: trainIdx);
+
+float[] probs = new float[features.Rows];
+resLog.PredictProbabilities(features, priorLogits, probs);
+
+double logitDelta = resLog.PredictLogitDelta(singleRowDoubles);
+double prob = resLog.PredictProbability(singleRowDoubles, baseLogit: priorLogit);
+```
+
+Properties: `Bias`, `Weights`, `FeatureMeans`, `FeatureStds`, `FeatureCount`, `Iterations`, `Converged`.
+
 ### `FastPCA`
 
 Principal Component Analysis using double-precision centered covariance accumulation and a Symmetric Cyclic Jacobi eigensolver (`SymmetricEigenSolver.SolveDescending`).
@@ -181,6 +208,38 @@ forest.Predict(features, predictions);
 float label = forest.PredictRow(singleSample);
 float prob = forest.PredictProbability(singleSample);
 ```
+
+### `FastGradientBoostedClassifier`
+
+Shallow regularized histogram Newton Gradient Boosted Decision Tree (GBDT) binary classifier supporting per-sample initial log-odds offsets (`initScores`), L1/L2 leaf regularization (`regAlpha` / `regLambda`), row/column subsampling, quantile binning (`maxBins` in `[4, 255]`), and validation early stopping (`valIndices` + `earlyStoppingRounds`):
+
+```csharp
+var gbdt = new FastGradientBoostedClassifier(
+    nEstimators: 40,
+    maxDepth: 3,
+    numLeaves: 7,
+    learningRate: 0.05,
+    regLambda: 10.0,
+    regAlpha: 1.0,
+    minChildSamples: 20,
+    subsample: 0.85,
+    colsampleByTree: 0.85,
+    maxBins: 64,
+    earlyStoppingRounds: 10,
+    seed: 42);
+
+gbdt.Fit(features, targets, initScores: priorLogits, trainIndices: trainIdx, valIndices: valIdx);
+
+double[] margins = new double[features.Rows];
+gbdt.PredictRawMargins(features, margins);
+
+double[] probs = new double[features.Rows];
+gbdt.PredictProbabilities(features, priorLogits, probs);
+
+double singleMargin = gbdt.PredictRawMargin(singleRowDoubles);
+```
+
+Properties: `Trees`, `FeatureImportances`, `LearningRate`, `MaxDepth`, `NumLeaves`, `FeatureCount`, `BestIteration`, `InitialScore`.
 
 ---
 

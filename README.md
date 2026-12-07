@@ -101,12 +101,14 @@ Measured in `Release` on Windows 11 with an AMD Ryzen AI 9 HX 370 (AVX-512) and 
 
 | Workload | Configuration | Fit / Train | Batch Predict / Transform | Throughput |
 | :--- | :--- | ---: | ---: | ---: |
-| `KMeans` (CPU AVX-512) | 1M samples, D=8, K=8, 10 iters | 87.785 ms | — | 113,915,197 samples/s |
-| `KMeans` (CPU vs RTX 4060) | 100k samples, D=8, K=8, 20 iters | 24.974 ms / 18.132 ms | 0.575 ms / 0.431 ms | 173.8M / 231.8M rows/s |
-| `FastRandomForest` | 50k samples, D=8, 20 trees, depth 6 | 76.100 ms | 29.686 ms | 1,684,318 rows/s (`0.251 us` single) |
-| `FastLinearRegression` | 100k samples, D=8 | 1.800 ms | 0.498 ms | 200,682,320 rows/s |
-| `FastLogisticRegression` | 50k samples, D=8, 50 epochs | 31.118 ms | 0.201 ms | 249,128,052 rows/s |
-| `FastPCA` | 100k samples, D=8 -> 3 components | 1.117 ms | 1.452 ms | 68,875,267 rows/s |
+| `KMeans` (CPU AVX-512) | 1M samples, D=8, K=8, 10 iters | 105.624 ms | — | 94,675,184 samples/s |
+| `KMeans` (CPU vs RTX 4060) | 100k samples, D=8, K=8, 20 iters | 25.498 ms / 18.087 ms | 0.560 ms / 0.432 ms | 178.5M / 231.5M rows/s |
+| `FastRandomForest` | 50k samples, D=8, 20 trees, depth 6 | 103.799 ms | 31.158 ms | 1,604,724 rows/s (`0.252 us` single) |
+| `FastLinearRegression` | 100k samples, D=8 | 1.382 ms | 0.374 ms | 267,379,679 rows/s |
+| `FastLogisticRegression` | 50k samples, D=8, 50 epochs | 34.787 ms | 0.197 ms | 254,452,926 rows/s |
+| `ResidualLogisticRegression` | 50k samples, D=8, L2=25.0, L-BFGS | 9.892 ms | 3.735 ms | 13,386,522 rows/s (`0.0117 us` single) |
+| `FastGradientBoostedClassifier` | 50k samples, D=8, 40 trees, depth 3 | 132.786 ms | 24.424 ms | 2,047,167 rows/s (`0.0935 us` single) |
+| `FastPCA` | 100k samples, D=8 -> 3 components | 1.192 ms | 1.480 ms | 67,585,834 rows/s |
 
 See [the full benchmark suite](docs/benchmarks.md) for all configurations and `--bdn` BenchmarkDotNet instructions.
 

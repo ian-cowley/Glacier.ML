@@ -48,6 +48,10 @@ public class Program
 
         // 6. HistogramKernels.BuildHistogram (1M elements)
         RunHistogramKernelTest(n: 1_000_000);
+
+        // 7. ResidualLogisticRegression & FastGradientBoostedClassifier (50k x 8)
+        RunResidualLogisticRegressionTest(rows: 50_000, cols: 8);
+        RunGradientBoostedClassifierTest(rows: 50_000, cols: 8, nEstimators: 40, maxDepth: 3, numLeaves: 7, maxBins: 64);
     }
 
     private static FeatureMatrix BuildSyntheticMatrix(int rows, int cols, out float[] targets)
@@ -266,5 +270,143 @@ public class Program
 
         Console.WriteLine($"  Scalar Loop:             {scalarMs:F3} ms/call ({n / (scalarMs / 1000.0):N0} elems/s)");
         Console.WriteLine($"  Vectorized 4-Way Kernel: {vecMs:F3} ms/call ({n / (vecMs / 1000.0):N0} elems/s) [{scalarMs / vecMs:F2}x]");
+    }
+
+    private static void RunResidualLogisticRegressionTest(int rows, int cols)
+    {
+        Console.WriteLine($"\n[7] ResidualLogisticRegression ({rows:N0} samples, D={cols}, L2=25.0, standardize=true):");
+        using var matrix = new FeatureMatrix(rows, cols);
+        float[] targets = new float[rows];
+        float[] baseLogits = new float[rows];
+        var rng = new Random(42);
+        for (int r = 0; r < rows; r++)
+        {
+            double score = 0.0;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = (float)(rng.NextDouble() * 2.0 - 1.0);
+                matrix.SetValue(r, c, v);
+                score += (c + 1) * 0.35 * v;
+            }
+            float baseL = (float)(rng.NextDouble() * 0.6 - 0.3);
+            baseLogits[r] = baseL;
+            double prob = 1.0 / (1.0 + Math.Exp(-(baseL + score)));
+            targets[r] = prob > 0.5 ? 1.0f : 0.0f;
+        }
+
+        float[] probs = new float[rows];
+        double[] singleRow = new double[cols];
+        for (int c = 0; c < cols; c++) singleRow[c] = matrix.GetValue(0, c);
+
+        // Warmup
+        new ResidualLogisticRegression(l2Regularization: 25.0, maxIterations: 10).Fit(matrix, targets, baseLogits);
+
+        var resLog = new ResidualLogisticRegression(l2Regularization: 25.0, maxIterations: 300);
+        long fitAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        var sw = Stopwatch.StartNew();
+        resLog.Fit(matrix, targets, baseLogits);
+        sw.Stop();
+        long fitAlloc = GC.GetAllocatedBytesForCurrentThread() - fitAllocBefore;
+        double fitMs = sw.Elapsed.TotalMilliseconds;
+
+        resLog.PredictProbabilities(matrix, baseLogits, probs);
+        long predAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        sw.Restart();
+        resLog.PredictProbabilities(matrix, baseLogits, probs);
+        sw.Stop();
+        long predAlloc = GC.GetAllocatedBytesForCurrentThread() - predAllocBefore;
+        double predMs = sw.Elapsed.TotalMilliseconds;
+        double predRate = rows / sw.Elapsed.TotalSeconds;
+
+        int correct = 0;
+        for (int i = 0; i < rows; i++)
+        {
+            if ((probs[i] >= 0.5f ? 1.0f : 0.0f) == targets[i]) correct++;
+        }
+        double accPct = 100.0 * correct / rows;
+
+        for (int i = 0; i < 1_000; i++) _ = resLog.PredictProbability(singleRow, baseLogits[0]);
+        const int singleIters = 100_000;
+        long singleAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        sw.Restart();
+        double checksum = 0.0;
+        for (int i = 0; i < singleIters; i++) checksum += resLog.PredictProbability(singleRow, baseLogits[0]);
+        sw.Stop();
+        long singleAlloc = GC.GetAllocatedBytesForCurrentThread() - singleAllocBefore;
+        double singleUs = (sw.Elapsed.TotalMilliseconds / singleIters) * 1000.0;
+
+        Console.WriteLine($"  Fit ({resLog.Iterations} iters, converged={resLog.Converged}): {fitMs:F3} ms ({rows / (fitMs / 1000.0):N0} rows/s) | Alloc: {fitAlloc / 1024.0:F1} KB | Train Acc: {accPct:F2}%");
+        Console.WriteLine($"  Batch PredictProbabilities: {predMs:F3} ms ({predRate:N0} rows/s) | Alloc: {predAlloc:N0} B");
+        Console.WriteLine($"  PredictProbability ({singleIters:N0}x): {singleUs:F4} us/row | Alloc: {singleAlloc / (double)singleIters:F1} B/op (checksum={checksum:F1})");
+    }
+
+    private static void RunGradientBoostedClassifierTest(int rows, int cols, int nEstimators, int maxDepth, int numLeaves, int maxBins)
+    {
+        Console.WriteLine($"\n[8] FastGradientBoostedClassifier ({rows:N0} samples, D={cols}, {nEstimators} trees, maxDepth={maxDepth}, numLeaves={numLeaves}, maxBins={maxBins}):");
+        using var matrix = new FeatureMatrix(rows, cols);
+        float[] targets = new float[rows];
+        float[] initScores = new float[rows];
+        var rng = new Random(42);
+        for (int r = 0; r < rows; r++)
+        {
+            double score = 0.0;
+            for (int c = 0; c < cols; c++)
+            {
+                float v = (float)(rng.NextDouble() * 2.0 - 1.0);
+                matrix.SetValue(r, c, v);
+                score += v * (c % 2 == 0 ? 0.8 : -0.6);
+            }
+            // Non-linear interaction term for trees to capture
+            score += 1.2 * matrix.GetValue(r, 0) * matrix.GetValue(r, 1);
+            initScores[r] = (float)(rng.NextDouble() * 0.4 - 0.2);
+            double prob = 1.0 / (1.0 + Math.Exp(-(initScores[r] + score)));
+            targets[r] = prob > 0.5 ? 1.0f : 0.0f;
+        }
+
+        double[] probs = new double[rows];
+        double[] singleRow = new double[cols];
+        for (int c = 0; c < cols; c++) singleRow[c] = matrix.GetValue(0, c);
+
+        // Warmup
+        new FastGradientBoostedClassifier(nEstimators: 4, maxDepth: maxDepth, numLeaves: numLeaves, maxBins: maxBins, earlyStoppingRounds: 0)
+            .Fit(matrix, targets, initScores);
+
+        var gbdt = new FastGradientBoostedClassifier(nEstimators: nEstimators, maxDepth: maxDepth, numLeaves: numLeaves, maxBins: maxBins, earlyStoppingRounds: 0);
+        long fitAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        var sw = Stopwatch.StartNew();
+        gbdt.Fit(matrix, targets, initScores);
+        sw.Stop();
+        long fitAlloc = GC.GetAllocatedBytesForCurrentThread() - fitAllocBefore;
+        double fitMs = sw.Elapsed.TotalMilliseconds;
+
+        gbdt.PredictProbabilities(matrix, initScores, probs);
+        long predAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        sw.Restart();
+        gbdt.PredictProbabilities(matrix, initScores, probs);
+        sw.Stop();
+        long predAlloc = GC.GetAllocatedBytesForCurrentThread() - predAllocBefore;
+        double predMs = sw.Elapsed.TotalMilliseconds;
+        double predRate = rows / sw.Elapsed.TotalSeconds;
+
+        int correct = 0;
+        for (int i = 0; i < rows; i++)
+        {
+            if ((probs[i] >= 0.5 ? 1.0f : 0.0f) == targets[i]) correct++;
+        }
+        double accPct = 100.0 * correct / rows;
+
+        for (int i = 0; i < 1_000; i++) _ = gbdt.PredictRawMargin(singleRow);
+        const int singleIters = 100_000;
+        long singleAllocBefore = GC.GetAllocatedBytesForCurrentThread();
+        sw.Restart();
+        double checksum = 0.0;
+        for (int i = 0; i < singleIters; i++) checksum += gbdt.PredictRawMargin(singleRow);
+        sw.Stop();
+        long singleAlloc = GC.GetAllocatedBytesForCurrentThread() - singleAllocBefore;
+        double singleUs = (sw.Elapsed.TotalMilliseconds / singleIters) * 1000.0;
+
+        Console.WriteLine($"  Fit ({gbdt.Trees.Count} trees): {fitMs:F3} ms ({rows / (fitMs / 1000.0):N0} rows/s) | Alloc: {fitAlloc / (1024.0 * 1024.0):F2} MB | Train Acc: {accPct:F2}%");
+        Console.WriteLine($"  Batch PredictProbabilities: {predMs:F3} ms ({predRate:N0} rows/s) | Alloc: {predAlloc:N0} B");
+        Console.WriteLine($"  PredictRawMargin ({singleIters:N0}x): {singleUs:F4} us/row | Alloc: {singleAlloc / (double)singleIters:F1} B/op (checksum={checksum:F1})");
     }
 }
