@@ -3,11 +3,12 @@
 # Glacier.ML
 
 [![CI](https://github.com/ian-cowley/Glacier.ML/actions/workflows/dotnet.yml/badge.svg)](https://github.com/ian-cowley/Glacier.ML/actions/workflows/dotnet.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
+![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)
 ![NativeAOT](https://img.shields.io/badge/NativeAOT-Compatible-brightgreen.svg)
+[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.ML` is a native C# machine learning library for .NET 10. It runs classical supervised and unsupervised algorithms directly on pinned 2D feature matrices or zero-copy `Glacier.Polaris` DataFrame columns, with multi-core CPU SIMD vectorization and optional bare-metal NVIDIA CUDA offload for K-Means clustering and vector arithmetic.
+`Glacier.ML` is a native C# machine learning library for .NET 10+. It runs classical supervised and unsupervised algorithms directly on pinned 2D feature matrices or zero-copy `Glacier.Polaris` DataFrame columns, with multi-core CPU SIMD vectorization and optional bare-metal NVIDIA CUDA offload for K-Means clustering and vector arithmetic.
 
 ---
 
