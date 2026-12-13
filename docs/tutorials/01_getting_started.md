@@ -1,0 +1,87 @@
+# Tutorial 01: Getting Started with Glacier.ML
+
+This tutorial walks through training a gradient-boosted classifier on a `FeatureMatrix`, running `0.0 B/op` single-row inference, and clustering a `Glacier.Polaris` `DataFrame` without copying float columns.
+
+## Prerequisites
+
+- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+
+## Step 1: Create a Project and Install Glacier.ML
+
+```bash
+dotnet new console -n MlQuickstart
+cd MlQuickstart
+dotnet add package Glacier.ML
+```
+
+If working inside a local clone:
+
+```bash
+dotnet add reference ../Glacier.ML/src/Glacier.ML/Glacier.ML.csproj
+```
+
+## Step 2: Train a Gradient-Boosted Classifier
+
+Build a pinned `FeatureMatrix`, standardize features with `StandardScaler`, and train `FastGradientBoostedClassifier`:
+
+```csharp
+using Glacier.ML.Core;
+using Glacier.ML.Preprocessing;
+using Glacier.ML.Trees;
+
+using var raw = new FeatureMatrix(rows: 2_000, cols: 4);
+float[] labels = new float[2_000];
+var rng = new Random(42);
+
+for (int r = 0; r < 2_000; r++)
+{
+    float signal = 0f;
+    for (int c = 0; c < 4; c++)
+    {
+        float v = (float)(rng.NextDouble() * 2.0 - 1.0);
+        raw.SetValue(r, c, v);
+        signal += v;
+    }
+    labels[r] = signal > 0f ? 1f : 0f;
+}
+
+var scaler = new StandardScaler();
+using FeatureMatrix scaled = scaler.FitTransform(raw);
+
+var gbdt = new FastGradientBoostedClassifier(numTrees: 30, maxDepth: 3, learningRate: 0.1f);
+gbdt.Fit(scaled, labels);
+
+float[] preds = new float[2_000];
+gbdt.Predict(scaled, preds);
+Console.WriteLine($"Train Accuracy: {Metrics.Accuracy(labels, preds):P2}");
+
+float margin = gbdt.PredictRawMargin(scaled, rowIndex: 0);
+Console.WriteLine($"Row 0 raw margin: {margin:F4}");
+```
+
+## Step 3: Cluster a `Glacier.Polaris` DataFrame Zero-Copy
+
+Non-null `Float32Series` columns in a `Glacier.Polaris` `DataFrame` wrap directly into `FeatureMatrix` without copying:
+
+```csharp
+using Glacier.ML.Interop;
+using Glacier.Polaris;
+using Glacier.Polaris.Data;
+
+using var df = new DataFrame(new ISeries[]
+{
+    new Float32Series("x", new[] { 0.1f, 0.2f, 5.1f, 5.2f }),
+    new Float32Series("y", new[] { 0.0f, 0.1f, 5.0f, 5.3f })
+});
+
+var kmeans = df.FitKMeans(["x", "y"], k: 2);
+Console.WriteLine($"Fitted {kmeans.K} centroids.");
+```
+
+Run `dotnet run -c Release`, or try the bundled demo (`dotnet run --project samples/Glacier.ML.Demo/Glacier.ML.Demo.csproj -c Release`).
+
+## Next Steps
+
+- Read the [User Manual](../manual.md) for `ResidualLogisticRegression`, `FastPCA`, `PolarisNullHandling`, and CUDA `GpuTarget` flags.
+- Inspect [Architecture](../architecture.md) for flat `DecisionTreeNode[]` layouts and CUDA ring-buffer dispatch.
+- Check [Benchmarks](../benchmarks.md) for AVX-512 vs. RTX 4060 measurements.
