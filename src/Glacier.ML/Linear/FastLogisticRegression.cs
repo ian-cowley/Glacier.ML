@@ -8,8 +8,15 @@ using Glacier.ML.Core;
 
 namespace Glacier.ML.Linear;
 
+public enum LogisticSolver
+{
+    Auto = 0,
+    GradientDescent = 1,
+    Lbfgs = 2
+}
+
 /// <summary>
-/// SIMD-accelerated binary Logistic Regression classifier trained via Batch Gradient Descent / SGD
+/// SIMD-accelerated binary Logistic Regression classifier trained via L-BFGS, Batch Gradient Descent, or SGD
 /// on multi-core CPU (<see cref="GpuTarget.Auto"/> and <see cref="GpuTarget.Cpu"/>).
 /// </summary>
 public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogisticRegression>
@@ -18,6 +25,8 @@ public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogistic
     private readonly int _epochs;
     private readonly float _l2Regularization;
     private readonly GpuTarget _target;
+    private readonly LogisticSolver _solver;
+    private readonly float _positiveClassWeight;
     private float[] _weights = Array.Empty<float>();
     private float _bias;
     private int _nFeatures;
@@ -28,6 +37,8 @@ public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogistic
     public int Epochs => _epochs;
     public float L2Regularization => _l2Regularization;
     public GpuTarget Target => _target;
+    public LogisticSolver Solver => _solver;
+    public float PositiveClassWeight => _positiveClassWeight;
     public int NFeatures => _nFeatures;
 
     public FastLogisticRegression(
@@ -35,6 +46,17 @@ public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogistic
         int epochs = 50,
         float l2Regularization = 0.001f,
         GpuTarget target = GpuTarget.Auto)
+        : this(learningRate, epochs, l2Regularization, target, LogisticSolver.GradientDescent, positiveClassWeight: 1.0f)
+    {
+    }
+
+    public FastLogisticRegression(
+        float learningRate,
+        int epochs,
+        float l2Regularization,
+        GpuTarget target,
+        LogisticSolver solver,
+        float positiveClassWeight = 1.0f)
     {
         if (!float.IsFinite(learningRate) || learningRate <= 0f)
             throw new ArgumentOutOfRangeException(nameof(learningRate), "LearningRate must be finite and positive.");
@@ -42,11 +64,15 @@ public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogistic
             throw new ArgumentOutOfRangeException(nameof(epochs), "Epochs must be positive.");
         if (!float.IsFinite(l2Regularization) || l2Regularization < 0f)
             throw new ArgumentOutOfRangeException(nameof(l2Regularization), "L2Regularization must be finite and non-negative.");
+        if (!float.IsFinite(positiveClassWeight) || positiveClassWeight <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(positiveClassWeight));
 
         _learningRate = learningRate;
         _epochs = epochs;
         _l2Regularization = l2Regularization;
         _target = target;
+        _solver = solver;
+        _positiveClassWeight = positiveClassWeight;
     }
 
     FastLogisticRegression IEstimator<FastLogisticRegression>.Fit(FeatureMatrix features, ReadOnlySpan<float> targets)
@@ -76,6 +102,12 @@ public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogistic
         _nFeatures = cols;
         _weights = new float[cols];
         _bias = 0f;
+
+        if (_solver == LogisticSolver.Lbfgs || (_solver == LogisticSolver.Auto && rows >= 1024))
+        {
+            FitLbfgs(features, targets, rows, cols);
+            return;
+        }
 
         if (rows >= 1024)
         {
@@ -127,6 +159,59 @@ public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogistic
         {
             if (rentedRow != null) ArrayPool<float>.Shared.Return(rentedRow);
         }
+    }
+
+    private void FitLbfgs(FeatureMatrix features, ReadOnlySpan<float> targets, int rows, int cols)
+    {
+        float[] xFlat = new float[checked(rows * cols)];
+        for (int r = 0; r < rows; r++) features.CopyRowTo(r, xFlat.AsSpan(r * cols, cols));
+
+        double[] yArr = new double[rows];
+        double[] sampleW = new double[rows];
+        for (int r = 0; r < rows; r++)
+        {
+            bool pos = targets[r] > 0.5f;
+            yArr[r] = pos ? 1.0 : 0.0;
+            sampleW[r] = pos ? _positiveClassWeight : 1.0;
+        }
+
+        double[] param = new double[cols + 1];
+        double invRows = 1.0 / rows;
+        LbfgsSolver.Minimize(
+            param,
+            (ReadOnlySpan<double> p, Span<double> g) =>
+            {
+                g.Clear();
+                double bias = p[0];
+                double loss = 0.0;
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * cols;
+                    double z = bias;
+                    for (int c = 0; c < cols; c++) z += xFlat[off + c] * p[c + 1];
+                    double sw = sampleW[r];
+                    double nll = Math.Max(z, 0.0) - z * yArr[r] + Math.Log(1.0 + Math.Exp(-Math.Abs(z)));
+                    loss += sw * nll;
+                    double sig = z >= 0.0 ? 1.0 / (1.0 + Math.Exp(-z)) : Math.Exp(z) / (1.0 + Math.Exp(z));
+                    double diff = sw * (sig - yArr[r]);
+                    g[0] += diff;
+                    for (int c = 0; c < cols; c++) g[c + 1] += diff * xFlat[off + c];
+                }
+                double regLoss = 0.0;
+                g[0] *= invRows;
+                for (int c = 0; c < cols; c++)
+                {
+                    double w = p[c + 1];
+                    regLoss += w * w;
+                    g[c + 1] = g[c + 1] * invRows + _l2Regularization * w;
+                }
+                return loss * invRows + 0.5 * _l2Regularization * regLoss;
+            },
+            maxIterations: Math.Max(_epochs, 100),
+            tolerance: 1e-6);
+
+        _bias = (float)param[0];
+        for (int c = 0; c < cols; c++) _weights[c] = (float)param[c + 1];
     }
 
     private unsafe void FitBatchCpuSimd(FeatureMatrix features, ReadOnlySpan<float> targets, int rows, int cols)
@@ -332,5 +417,12 @@ public sealed class FastLogisticRegression : IPredictor, IEstimator<FastLogistic
         {
             dst[i] += col[i] * weight;
         }
+    }
+
+    internal void RestoreState(float[] weights, float bias, int nFeatures)
+    {
+        _weights = (float[])weights.Clone();
+        _bias = bias;
+        _nFeatures = nFeatures;
     }
 }

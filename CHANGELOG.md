@@ -2,6 +2,22 @@
 
 All notable changes to `Glacier.ML` are documented here.
 
+## v2.0.0
+
+- **Honest Dual NVIDIA CUDA + AMD ROCm/HIP Backends (`CudaMlBackend`, `HipMlBackend`, `GpuMlAccelerator`):**
+  - Compiled dual PTX (`glacier_ml_kernels.ptx`) and AMD COv5 HSACO (`glacier_ml_kernels.hsaco` targeting `gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`, `gfx90a`, `gfx942`, `gfx950`) kernels via `Glacier.Gpu` (`CuDriver` + `AmdRdnaEngine`/`HipDriver`) with 64-bit indexing and Wave32/Wave64 safety.
+  - Added device-resident GPU `KMeans` E/M loops, `DualGpu` workload sharding, GPU GBDT histograms (`gbdt_hist_fp32`), GPU k-NN distances (`knn_dist_sq_fp32`), and GPU batch TreeSHAP (`treeshap_leaf_fp32`).
+  - Explicit `GpuTarget.Nvidia`, `GpuTarget.Amd`, and `GpuTarget.DualGpu` fail loudly when unavailable or failing—never silently falling back to CPU.
+- **SOTA Histogram GBDT & Trees (`FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`, `GbdtCoreEngine`):**
+  - Upgraded to `BinnedFeatureStore`, AVX-512 histogram subtraction, LightGBM GOSS and Exclusive Feature Bundling (EFB), optimal $O(K \log K)$ Fisher categorical splits, CatBoost-style symmetric (oblivious) trees (`TreeGrowthMode.SymmetricOblivious`), and learned `NaN` branch routing (`DefaultLeft`).
+  - Added multiclass softmax (`MultiClassSoftmax`), L2 (`SquaredError`), `Huber`, and `QuantilePinball` objectives, zero-alloc `PredictRawMargin(ReadOnlySpan<float>)`, `OrderedTargetEncoder`, `FastDecisionTreeRegressor`, and `FastRandomForestRegressor` (ExtraTrees + OOB $R^2$ score).
+  - Preserved all v1.2.0 `FastGradientBoostedClassifier` signatures.
+- **Explainability, Linear, Pipelines, HPO & Unsupervised ML:**
+  - Added `TreeShapExplainer` (`0.0 B/op` polynomial `LinearTreeSHAP` + GPU batch offload) and `PermutationImportance`.
+  - Added `LbfgsSolver`, `ElasticNetRegression` (Ridge/Lasso/ElasticNet with GAP safe screening), `MultiClassLogisticRegression`, `QuantileLinearRegression`, and L-BFGS + class-weight options on `FastLogisticRegression`.
+  - Added `SimpleImputer`, `RobustScaler`, `OrdinalEncoder`, zero-reflection `MlPipeline<TModel>`, `CrossValidator` (`KFold`, `StratifiedKFold`, `TimeSeriesSplit`, `CrossValidate`), and `HyperparameterSearch` (`HalvingSearchCV`, `BayesianTpeSearch`).
+  - Added `MiniBatchKMeans`, `Hdbscan`, `IsolationForest` (axis + Extended EIF), `RandomizedPCA`, `Umap`, `TSne`, expanded `Metrics`, `PolarisExtensions` support for `CategoricalSeries`/`EnumSeries`/`BooleanSeries`/`DecimalSeries`, and AOT-safe `GlacierModelSerializer`.
+
 ## v1.2.0
 
 - **Residual Logistic Regression (`ResidualLogisticRegression`):** Added L2-regularized binary logistic regression trained via L-BFGS with Armijo backtracking line search on top of fixed per-sample base logit offsets (`baseLogit`).

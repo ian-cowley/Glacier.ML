@@ -3,10 +3,12 @@ using System.Diagnostics;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using BenchmarkDotNet.Running;
+using Glacier.ML.Anomaly;
 using Glacier.ML.Clustering;
 using Glacier.ML.Compute;
 using Glacier.ML.Core;
 using Glacier.ML.Decomposition;
+using Glacier.ML.Explainability;
 using Glacier.ML.Linear;
 using Glacier.ML.Trees;
 
@@ -23,9 +25,10 @@ public class Program
         }
 
         Console.WriteLine("================================================================================");
-        Console.WriteLine("  GLACIER.ML EMPIRICAL BENCHMARK SUITE (SIMD + NVIDIA CUDA)                     ");
+        Console.WriteLine("  GLACIER.ML v2.0.0 BENCHMARK SUITE (AVX-512 + NVIDIA CUDA + AMD ROCm/HIP)      ");
         Console.WriteLine("================================================================================");
-        Console.WriteLine($"  CPU AVX-512F: {Vector512.IsHardwareAccelerated && Avx512F.IsSupported} | AVX2: {Vector256.IsHardwareAccelerated && Avx2.IsSupported} | NVIDIA CUDA: {GpuMlAccelerator.IsNvidiaAvailable}");
+        Console.WriteLine($"  CPU AVX-512F: {Vector512.IsHardwareAccelerated && Avx512F.IsSupported} | AVX2: {Vector256.IsHardwareAccelerated && Avx2.IsSupported}");
+        Console.WriteLine($"  NVIDIA CUDA: {GpuMlAccelerator.IsNvidiaAvailable} ({GpuMlAccelerator.NvidiaDeviceName}) | AMD HIP: {GpuMlAccelerator.IsAmdAvailable} ({GpuMlAccelerator.AmdDeviceName})");
 
         // 1. K-Means CPU SIMD scaling
         Console.WriteLine("\n[1] K-Means CPU SIMD (maxIterations = 10):");
@@ -52,6 +55,9 @@ public class Program
         // 7. ResidualLogisticRegression & FastGradientBoostedClassifier (50k x 8)
         RunResidualLogisticRegressionTest(rows: 50_000, cols: 8);
         RunGradientBoostedClassifierTest(rows: 50_000, cols: 8, nEstimators: 40, maxDepth: 3, numLeaves: 7, maxBins: 64);
+
+        // 8. v2.0.0 SOTA GBDT (CPU vs CUDA vs HIP), LinearTreeSHAP, ElasticNet GAP, HDBSCAN, IsolationForest, RandomizedPCA
+        RunV2SotaBenchmarks();
     }
 
     private static FeatureMatrix BuildSyntheticMatrix(int rows, int cols, out float[] targets)
@@ -130,6 +136,40 @@ public class Program
             sw.Stop();
             double gpuPredMs = sw.Elapsed.TotalMilliseconds;
             Console.WriteLine($"  NVIDIA RTX 4060  | Fit: {gpuFitMs:F3} ms | Batch Predict: {gpuPredMs:F3} ms ({rows / sw.Elapsed.TotalSeconds:N0} rows/s)");
+        }
+
+        if (GpuMlAccelerator.IsAmdAvailable)
+        {
+            new KMeans(k: k, maxIterations: 2, target: GpuTarget.Amd).Fit(matrix);
+            var kmAmd = new KMeans(k: k, maxIterations: iters, target: GpuTarget.Amd);
+            sw.Restart();
+            kmAmd.Fit(matrix);
+            sw.Stop();
+            double amdFitMs = sw.Elapsed.TotalMilliseconds;
+
+            kmAmd.Predict(matrix, assignments, GpuTarget.Amd);
+            sw.Restart();
+            kmAmd.Predict(matrix, assignments, GpuTarget.Amd);
+            sw.Stop();
+            double amdPredMs = sw.Elapsed.TotalMilliseconds;
+            Console.WriteLine($"  AMD Radeon 890M  | Fit: {amdFitMs:F3} ms | Batch Predict: {amdPredMs:F3} ms ({rows / sw.Elapsed.TotalSeconds:N0} rows/s)");
+        }
+
+        if (GpuMlAccelerator.IsNvidiaAvailable && GpuMlAccelerator.IsAmdAvailable)
+        {
+            new KMeans(k: k, maxIterations: 2, target: GpuTarget.DualGpu).Fit(matrix);
+            var kmDual = new KMeans(k: k, maxIterations: iters, target: GpuTarget.DualGpu);
+            sw.Restart();
+            kmDual.Fit(matrix);
+            sw.Stop();
+            double dualFitMs = sw.Elapsed.TotalMilliseconds;
+
+            kmDual.Predict(matrix, assignments, GpuTarget.DualGpu);
+            sw.Restart();
+            kmDual.Predict(matrix, assignments, GpuTarget.DualGpu);
+            sw.Stop();
+            double dualPredMs = sw.Elapsed.TotalMilliseconds;
+            Console.WriteLine($"  Dual-GPU Shard   | Fit: {dualFitMs:F3} ms | Batch Predict: {dualPredMs:F3} ms ({rows / sw.Elapsed.TotalSeconds:N0} rows/s)");
         }
     }
 
@@ -408,5 +448,116 @@ public class Program
         Console.WriteLine($"  Fit ({gbdt.Trees.Count} trees): {fitMs:F3} ms ({rows / (fitMs / 1000.0):N0} rows/s) | Alloc: {fitAlloc / (1024.0 * 1024.0):F2} MB | Train Acc: {accPct:F2}%");
         Console.WriteLine($"  Batch PredictProbabilities: {predMs:F3} ms ({predRate:N0} rows/s) | Alloc: {predAlloc:N0} B");
         Console.WriteLine($"  PredictRawMargin ({singleIters:N0}x): {singleUs:F4} us/row | Alloc: {singleAlloc / (double)singleIters:F1} B/op (checksum={checksum:F1})");
+    }
+
+    private static void RunV2SotaBenchmarks()
+    {
+        Console.WriteLine("\n[8] v2.0.0 SOTA Benchmarks:");
+
+        // 8a. Large GBDT (150k x 16, 40 trees) across CPU, NVIDIA CUDA, and AMD ROCm/HIP
+        const int gRows = 150_000, gCols = 16;
+        using var gMat = BuildSyntheticMatrix(gRows, gCols, out float[] gTargets);
+        foreach (var tgt in new[] { GpuTarget.Cpu, GpuTarget.Nvidia, GpuTarget.Amd })
+        {
+            if (tgt == GpuTarget.Nvidia && !GpuMlAccelerator.IsNvidiaAvailable) continue;
+            if (tgt == GpuTarget.Amd && !GpuMlAccelerator.IsAmdAvailable) continue;
+
+            new FastGradientBoostedClassifier(2, 4, 15, 0.1, 1.0, 0.0, 10, 1.0, 1.0, 64, 0, 42, target: tgt).Fit(gMat, gTargets);
+            var m = new FastGradientBoostedClassifier(30, 5, 31, 0.1, 1.0, 0.0, 10, 1.0, 1.0, 64, 0, 42, target: tgt);
+            var sw = Stopwatch.StartNew();
+            m.Fit(gMat, gTargets);
+            sw.Stop();
+            Console.WriteLine($"  GBDT Fit (150k x 16, 30 trees, L=31, {tgt,-6}): {sw.Elapsed.TotalMilliseconds:F2} ms");
+
+            if (tgt == GpuTarget.Cpu)
+            {
+                var exp = new TreeShapExplainer(m);
+                float[] row = new float[gCols];
+                double[] shap = new double[gCols];
+                gMat.CopyRowTo(0, row);
+                exp.ExplainRow(row, shap);
+                long a0 = GC.GetAllocatedBytesForCurrentThread();
+                sw.Restart();
+                double chk = 0;
+                for (int i = 0; i < 10_000; i++) { exp.ExplainRow(row, shap); chk += shap[0]; }
+                sw.Stop();
+                long a1 = GC.GetAllocatedBytesForCurrentThread();
+                Console.WriteLine($"  LinearTreeSHAP ExplainRow (10k x): {(sw.Elapsed.TotalMilliseconds / 10_000) * 1000.0:F3} us/row | Alloc: {(a1 - a0) / 10_000.0:F1} B/op (chk={chk:F1})");
+
+                double[] batchShap = new double[20_000 * gCols];
+                using var sub = new FeatureMatrix(20_000, gCols);
+                for (int r = 0; r < 20_000; r++) gMat.CopyRowTo(r, sub.GetRowSpan(r));
+                exp.Explain(sub, batchShap, GpuTarget.Cpu);
+                sw.Restart();
+                exp.Explain(sub, batchShap, GpuTarget.Cpu);
+                sw.Stop();
+                Console.WriteLine($"  LinearTreeSHAP Batch 20k CPU: {sw.Elapsed.TotalMilliseconds:F2} ms");
+                if (GpuMlAccelerator.IsNvidiaAvailable)
+                {
+                    exp.Explain(sub, batchShap, GpuTarget.Nvidia);
+                    sw.Restart();
+                    exp.Explain(sub, batchShap, GpuTarget.Nvidia);
+                    sw.Stop();
+                    Console.WriteLine($"  LinearTreeSHAP Batch 20k CUDA: {sw.Elapsed.TotalMilliseconds:F2} ms");
+                }
+                if (GpuMlAccelerator.IsAmdAvailable)
+                {
+                    exp.Explain(sub, batchShap, GpuTarget.Amd);
+                    sw.Restart();
+                    exp.Explain(sub, batchShap, GpuTarget.Amd);
+                    sw.Stop();
+                    Console.WriteLine($"  LinearTreeSHAP Batch 20k HIP:  {sw.Elapsed.TotalMilliseconds:F2} ms");
+                }
+            }
+        }
+
+        // 8b. ElasticNet GAP Safe Screening vs Unscreened (20k x 128 sparse)
+        const int eRows = 20_000, eCols = 128;
+        using var eMat = new FeatureMatrix(eRows, eCols);
+        float[] eY = new float[eRows];
+        var rng = new Random(7);
+        for (int r = 0; r < eRows; r++)
+        {
+            float s = 0f;
+            for (int c = 0; c < eCols; c++)
+            {
+                float v = (float)(rng.NextDouble() * 2.0 - 1.0);
+                eMat.SetValue(r, c, v);
+                if (c < 4) s += (c + 1) * v;
+            }
+            eY[r] = s;
+        }
+        var swGap = Stopwatch.StartNew();
+        var enGap = new ElasticNetRegression(alpha: 0.35f, l1Ratio: 1.0f, useSafeScreening: true);
+        enGap.Fit(eMat, eY);
+        swGap.Stop();
+
+        var swNoGap = Stopwatch.StartNew();
+        var enNoGap = new ElasticNetRegression(alpha: 0.35f, l1Ratio: 1.0f, useSafeScreening: false);
+        enNoGap.Fit(eMat, eY);
+        swNoGap.Stop();
+        Console.WriteLine($"  ElasticNet Lasso (20k x 128): GAP={swGap.Elapsed.TotalMilliseconds:F2} ms (active={enGap.ActiveFeatureCount}, screened={enGap.ScreenedFeatureCount}) vs Dense={swNoGap.Elapsed.TotalMilliseconds:F2} ms");
+
+        // 8c. HDBSCAN, IsolationForest EIF, RandomizedPCA
+        using var hMat = BuildSyntheticMatrix(2_500, 8, out _);
+        var swH = Stopwatch.StartNew();
+        new Hdbscan(minClusterSize: 15, target: GpuTarget.Cpu).Fit(hMat);
+        swH.Stop();
+        Console.WriteLine($"  HDBSCAN (2.5k x 8 CPU): {swH.Elapsed.TotalMilliseconds:F2} ms");
+
+        var swIso = Stopwatch.StartNew();
+        var eif = new IsolationForest(nEstimators: 100, maxSamples: 256, extensionLevel: 2);
+        eif.Fit(hMat);
+        float[] isoScores = new float[2_500];
+        eif.ScoreSamples(hMat, isoScores);
+        swIso.Stop();
+        Console.WriteLine($"  Extended IsolationForest (2.5k x 8, 100 trees Fit+Score): {swIso.Elapsed.TotalMilliseconds:F2} ms");
+
+        using var pMat = BuildSyntheticMatrix(20_000, 128, out _);
+        var swPca = Stopwatch.StartNew();
+        var rpca = new RandomizedPCA(nComponents: 16, oversampling: 8, powerIterations: 2);
+        rpca.Fit(pMat);
+        swPca.Stop();
+        Console.WriteLine($"  RandomizedPCA (20k x 128 -> 16): {swPca.Elapsed.TotalMilliseconds:F2} ms");
     }
 }

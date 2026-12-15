@@ -1,6 +1,6 @@
 using System;
-using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
@@ -8,19 +8,21 @@ using System.Runtime.Intrinsics.X86;
 namespace Glacier.ML.Trees;
 
 /// <summary>
-/// High-performance SIMD-accelerated histogram building kernels.
+/// High-performance SIMD-accelerated histogram building and subtraction kernels.
 /// Breaks CPU write-port read-after-write (RAW) dependency stalls using 4-way unrolled stack sub-histograms.
 /// </summary>
 public static unsafe class HistogramKernels
 {
+    public const int MissingBin = 255;
+
     /// <summary>
     /// Discretizes continuous float values into up to 256 discrete byte bins based on sorted bin thresholds via binary search.
     /// Values &lt;= thresholds[0] map to bin 0; values &gt; thresholds[last] or <see cref="float.NaN"/> map to binThresholds.Length (rightmost bin).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void DiscretizeFeature(
-        ReadOnlySpan<float> values, 
-        ReadOnlySpan<float> binThresholds, 
+        ReadOnlySpan<float> values,
+        ReadOnlySpan<float> binThresholds,
         Span<byte> outputBins)
     {
         int length = values.Length;
@@ -49,7 +51,6 @@ public static unsafe class HistogramKernels
                 float v = pVal[i];
                 if (float.IsNaN(v) || v > lastThresh)
                 {
-                    // Route NaN consistently to rightmost bin (matching `val <= threshold` -> false -> RIGHT in FastDecisionTree)
                     pOut[i] = (byte)numThresholds;
                     continue;
                 }
@@ -81,8 +82,8 @@ public static unsafe class HistogramKernels
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void BuildHistogram(
-        ReadOnlySpan<byte> binnedFeature, 
-        ReadOnlySpan<float> gradients, 
+        ReadOnlySpan<byte> binnedFeature,
+        ReadOnlySpan<float> gradients,
         Span<float> outputHistogramGradients)
     {
         if (gradients.Length < binnedFeature.Length)
@@ -93,7 +94,6 @@ public static unsafe class HistogramKernels
         outputHistogramGradients.Clear();
         int length = binnedFeature.Length;
 
-        // 4 sub-histograms allocated on the stack (Resides entirely in L1d cache)
         Span<float> localHist = stackalloc float[256 * 4];
         localHist.Clear();
 
@@ -103,7 +103,6 @@ public static unsafe class HistogramKernels
         fixed (float* pHist = outputHistogramGradients)
         {
             int i = 0;
-            // 4-way unrolled loop to saturate superscalar execution units
             for (; i <= length - 4; i += 4)
             {
                 pSub[(0 * 256) + pBins[i + 0]] += pGrad[i + 0];
@@ -112,13 +111,11 @@ public static unsafe class HistogramKernels
                 pSub[(3 * 256) + pBins[i + 3]] += pGrad[i + 3];
             }
 
-            // Remainder tail loop
             for (; i < length; i++)
             {
                 pSub[pBins[i]] += pGrad[i];
             }
 
-            // SIMD Vectorized reduction across the 4 sub-histograms into output buffer
             if (Avx512F.IsSupported)
             {
                 for (int b = 0; b < 256; b += 16)
@@ -127,9 +124,7 @@ public static unsafe class HistogramKernels
                     var h1 = Vector512.Load(pSub + (1 * 256) + b);
                     var h2 = Vector512.Load(pSub + (2 * 256) + b);
                     var h3 = Vector512.Load(pSub + (3 * 256) + b);
-
-                    var sum = Vector512.Add(Vector512.Add(h0, h1), Vector512.Add(h2, h3));
-                    Vector512.Store(sum, pHist + b);
+                    Vector512.Store(Vector512.Add(Vector512.Add(h0, h1), Vector512.Add(h2, h3)), pHist + b);
                 }
             }
             else if (Avx2.IsSupported)
@@ -140,9 +135,7 @@ public static unsafe class HistogramKernels
                     var h1 = Vector256.Load(pSub + (1 * 256) + b);
                     var h2 = Vector256.Load(pSub + (2 * 256) + b);
                     var h3 = Vector256.Load(pSub + (3 * 256) + b);
-
-                    var sum = Vector256.Add(Vector256.Add(h0, h1), Vector256.Add(h2, h3));
-                    Vector256.Store(sum, pHist + b);
+                    Vector256.Store(Vector256.Add(Vector256.Add(h0, h1), Vector256.Add(h2, h3)), pHist + b);
                 }
             }
             else if (AdvSimd.IsSupported)
@@ -153,9 +146,7 @@ public static unsafe class HistogramKernels
                     var h1 = Vector128.Load(pSub + (1 * 256) + b);
                     var h2 = Vector128.Load(pSub + (2 * 256) + b);
                     var h3 = Vector128.Load(pSub + (3 * 256) + b);
-
-                    var sum = Vector128.Add(Vector128.Add(h0, h1), Vector128.Add(h2, h3));
-                    Vector128.Store(sum, pHist + b);
+                    Vector128.Store(Vector128.Add(Vector128.Add(h0, h1), Vector128.Add(h2, h3)), pHist + b);
                 }
             }
             else
@@ -173,8 +164,8 @@ public static unsafe class HistogramKernels
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void BuildHistogram(
-        ReadOnlySpan<byte> binnedFeature, 
-        ReadOnlySpan<float> gradients, 
+        ReadOnlySpan<byte> binnedFeature,
+        ReadOnlySpan<float> gradients,
         Span<float> outputHistogramGradients,
         Span<int> outputHistogramCounts)
     {
@@ -204,26 +195,20 @@ public static unsafe class HistogramKernels
             int i = 0;
             for (; i <= length - 4; i += 4)
             {
-                pSubG[(0 * 256) + pBins[i + 0]] += pGrad[i + 0];
-                pSubC[(0 * 256) + pBins[i + 0]]++;
-
-                pSubG[(1 * 256) + pBins[i + 1]] += pGrad[i + 1];
-                pSubC[(1 * 256) + pBins[i + 1]]++;
-
-                pSubG[(2 * 256) + pBins[i + 2]] += pGrad[i + 2];
-                pSubC[(2 * 256) + pBins[i + 2]]++;
-
-                pSubG[(3 * 256) + pBins[i + 3]] += pGrad[i + 3];
-                pSubC[(3 * 256) + pBins[i + 3]]++;
+                byte b0 = pBins[i + 0], b1 = pBins[i + 1], b2 = pBins[i + 2], b3 = pBins[i + 3];
+                pSubG[(0 * 256) + b0] += pGrad[i + 0]; pSubC[(0 * 256) + b0]++;
+                pSubG[(1 * 256) + b1] += pGrad[i + 1]; pSubC[(1 * 256) + b1]++;
+                pSubG[(2 * 256) + b2] += pGrad[i + 2]; pSubC[(2 * 256) + b2]++;
+                pSubG[(3 * 256) + b3] += pGrad[i + 3]; pSubC[(3 * 256) + b3]++;
             }
 
             for (; i < length; i++)
             {
-                pSubG[pBins[i]] += pGrad[i];
-                pSubC[pBins[i]]++;
+                byte b = pBins[i];
+                pSubG[b] += pGrad[i];
+                pSubC[b]++;
             }
 
-            // Reduction across the 4 sub-histograms
             if (Avx512F.IsSupported)
             {
                 for (int b = 0; b < 256; b += 16)
@@ -232,15 +217,13 @@ public static unsafe class HistogramKernels
                     var g1 = Vector512.Load(pSubG + (1 * 256) + b);
                     var g2 = Vector512.Load(pSubG + (2 * 256) + b);
                     var g3 = Vector512.Load(pSubG + (3 * 256) + b);
-                    var sumG = Vector512.Add(Vector512.Add(g0, g1), Vector512.Add(g2, g3));
-                    Vector512.Store(sumG, pHistG + b);
+                    Vector512.Store(Vector512.Add(Vector512.Add(g0, g1), Vector512.Add(g2, g3)), pHistG + b);
 
                     var c0 = Vector512.Load(pSubC + (0 * 256) + b);
                     var c1 = Vector512.Load(pSubC + (1 * 256) + b);
                     var c2 = Vector512.Load(pSubC + (2 * 256) + b);
                     var c3 = Vector512.Load(pSubC + (3 * 256) + b);
-                    var sumC = Vector512.Add(Vector512.Add(c0, c1), Vector512.Add(c2, c3));
-                    Vector512.Store(sumC, pHistC + b);
+                    Vector512.Store(Vector512.Add(Vector512.Add(c0, c1), Vector512.Add(c2, c3)), pHistC + b);
                 }
             }
             else if (Avx2.IsSupported)
@@ -251,15 +234,13 @@ public static unsafe class HistogramKernels
                     var g1 = Vector256.Load(pSubG + (1 * 256) + b);
                     var g2 = Vector256.Load(pSubG + (2 * 256) + b);
                     var g3 = Vector256.Load(pSubG + (3 * 256) + b);
-                    var sumG = Vector256.Add(Vector256.Add(g0, g1), Vector256.Add(g2, g3));
-                    Vector256.Store(sumG, pHistG + b);
+                    Vector256.Store(Vector256.Add(Vector256.Add(g0, g1), Vector256.Add(g2, g3)), pHistG + b);
 
                     var c0 = Vector256.Load(pSubC + (0 * 256) + b);
                     var c1 = Vector256.Load(pSubC + (1 * 256) + b);
                     var c2 = Vector256.Load(pSubC + (2 * 256) + b);
                     var c3 = Vector256.Load(pSubC + (3 * 256) + b);
-                    var sumC = Vector256.Add(Vector256.Add(c0, c1), Vector256.Add(c2, c3));
-                    Vector256.Store(sumC, pHistC + b);
+                    Vector256.Store(Vector256.Add(Vector256.Add(c0, c1), Vector256.Add(c2, c3)), pHistC + b);
                 }
             }
             else if (AdvSimd.IsSupported)
@@ -270,15 +251,13 @@ public static unsafe class HistogramKernels
                     var g1 = Vector128.Load(pSubG + (1 * 256) + b);
                     var g2 = Vector128.Load(pSubG + (2 * 256) + b);
                     var g3 = Vector128.Load(pSubG + (3 * 256) + b);
-                    var sumG = Vector128.Add(Vector128.Add(g0, g1), Vector128.Add(g2, g3));
-                    Vector128.Store(sumG, pHistG + b);
+                    Vector128.Store(Vector128.Add(Vector128.Add(g0, g1), Vector128.Add(g2, g3)), pHistG + b);
 
                     var c0 = Vector128.Load(pSubC + (0 * 256) + b);
                     var c1 = Vector128.Load(pSubC + (1 * 256) + b);
                     var c2 = Vector128.Load(pSubC + (2 * 256) + b);
                     var c3 = Vector128.Load(pSubC + (3 * 256) + b);
-                    var sumC = Vector128.Add(Vector128.Add(c0, c1), Vector128.Add(c2, c3));
-                    Vector128.Store(sumC, pHistC + b);
+                    Vector128.Store(Vector128.Add(Vector128.Add(c0, c1), Vector128.Add(c2, c3)), pHistC + b);
                 }
             }
             else
@@ -289,6 +268,142 @@ public static unsafe class HistogramKernels
                     pHistC[b] = pSubC[b] + pSubC[256 + b] + pSubC[512 + b] + pSubC[768 + b];
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// Builds double-precision gradient, Hessian, and sample count histograms over indexed rows in <paramref name="sampleOrder"/>.
+    /// Uses 2-way unrolled stack buffers for small RAW stall reduction while fitting cleanly in L1d.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void BuildGradientHessianHistogram(
+        ReadOnlySpan<byte> colBins,
+        ReadOnlySpan<double> grad,
+        ReadOnlySpan<double> hess,
+        ReadOnlySpan<int> sampleOrder,
+        int offset,
+        int count,
+        Span<double> outBinG,
+        Span<double> outBinH,
+        Span<int> outBinC)
+    {
+        outBinG.Clear();
+        outBinH.Clear();
+        outBinC.Clear();
+
+        if (count <= 0) return;
+
+        fixed (byte* pBins = colBins)
+        fixed (double* pG = grad)
+        fixed (double* pH = hess)
+        fixed (int* pOrder = sampleOrder)
+        fixed (double* pOutG = outBinG)
+        fixed (double* pOutH = outBinH)
+        fixed (int* pOutC = outBinC)
+        {
+            int* pOrd = pOrder + offset;
+            int i = 0;
+            for (; i <= count - 4; i += 4)
+            {
+                int r0 = pOrd[i + 0];
+                int r1 = pOrd[i + 1];
+                int r2 = pOrd[i + 2];
+                int r3 = pOrd[i + 3];
+
+                byte b0 = pBins[r0];
+                byte b1 = pBins[r1];
+                byte b2 = pBins[r2];
+                byte b3 = pBins[r3];
+
+                pOutG[b0] += pG[r0]; pOutH[b0] += pH[r0]; pOutC[b0]++;
+                pOutG[b1] += pG[r1]; pOutH[b1] += pH[r1]; pOutC[b1]++;
+                pOutG[b2] += pG[r2]; pOutH[b2] += pH[r2]; pOutC[b2]++;
+                pOutG[b3] += pG[r3]; pOutH[b3] += pH[r3]; pOutC[b3]++;
+            }
+
+            for (; i < count; i++)
+            {
+                int r = pOrd[i];
+                byte b = pBins[r];
+                pOutG[b] += pG[r];
+                pOutH[b] += pH[r];
+                pOutC[b]++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Computes the sibling histogram via SIMD subtraction: <c>sibling = parent - smallerChild</c>.
+    /// Cuts GBDT histogram construction work in half.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void SubtractHistogram(
+        ReadOnlySpan<double> parentG,
+        ReadOnlySpan<double> parentH,
+        ReadOnlySpan<int> parentC,
+        ReadOnlySpan<double> smallG,
+        ReadOnlySpan<double> smallH,
+        ReadOnlySpan<int> smallC,
+        Span<double> largeG,
+        Span<double> largeH,
+        Span<int> largeC,
+        int numBins = 256)
+    {
+        if (parentG.Length < numBins || smallG.Length < numBins || largeG.Length < numBins ||
+            parentH.Length < numBins || smallH.Length < numBins || largeH.Length < numBins ||
+            parentC.Length < numBins || smallC.Length < numBins || largeC.Length < numBins)
+        {
+            throw new ArgumentException("Histogram buffers must be at least numBins elements long.");
+        }
+
+        ref double rPG = ref MemoryMarshal.GetReference(parentG);
+        ref double rPH = ref MemoryMarshal.GetReference(parentH);
+        ref int rPC = ref MemoryMarshal.GetReference(parentC);
+        ref double rSG = ref MemoryMarshal.GetReference(smallG);
+        ref double rSH = ref MemoryMarshal.GetReference(smallH);
+        ref int rSC = ref MemoryMarshal.GetReference(smallC);
+        ref double rLG = ref MemoryMarshal.GetReference(largeG);
+        ref double rLH = ref MemoryMarshal.GetReference(largeH);
+        ref int rLC = ref MemoryMarshal.GetReference(largeC);
+
+        int b = 0;
+        if (Vector512.IsHardwareAccelerated && numBins >= 16)
+        {
+            for (; b <= numBins - 8; b += 8)
+            {
+                (Vector512.LoadUnsafe(ref rPG, (nuint)b) - Vector512.LoadUnsafe(ref rSG, (nuint)b)).StoreUnsafe(ref rLG, (nuint)b);
+                (Vector512.LoadUnsafe(ref rPH, (nuint)b) - Vector512.LoadUnsafe(ref rSH, (nuint)b)).StoreUnsafe(ref rLH, (nuint)b);
+            }
+            int bc = 0;
+            for (; bc <= numBins - 16; bc += 16)
+            {
+                (Vector512.LoadUnsafe(ref rPC, (nuint)bc) - Vector512.LoadUnsafe(ref rSC, (nuint)bc)).StoreUnsafe(ref rLC, (nuint)bc);
+            }
+            for (; bc < numBins; bc++) largeC[bc] = parentC[bc] - smallC[bc];
+        }
+        else if (Vector256.IsHardwareAccelerated && numBins >= 8)
+        {
+            for (; b <= numBins - 4; b += 4)
+            {
+                (Vector256.LoadUnsafe(ref rPG, (nuint)b) - Vector256.LoadUnsafe(ref rSG, (nuint)b)).StoreUnsafe(ref rLG, (nuint)b);
+                (Vector256.LoadUnsafe(ref rPH, (nuint)b) - Vector256.LoadUnsafe(ref rSH, (nuint)b)).StoreUnsafe(ref rLH, (nuint)b);
+            }
+            int bc = 0;
+            for (; bc <= numBins - 8; bc += 8)
+            {
+                (Vector256.LoadUnsafe(ref rPC, (nuint)bc) - Vector256.LoadUnsafe(ref rSC, (nuint)bc)).StoreUnsafe(ref rLC, (nuint)bc);
+            }
+            for (; bc < numBins; bc++) largeC[bc] = parentC[bc] - smallC[bc];
+        }
+        else
+        {
+            for (int i = 0; i < numBins; i++) largeC[i] = parentC[i] - smallC[i];
+        }
+
+        for (; b < numBins; b++)
+        {
+            largeG[b] = parentG[b] - smallG[b];
+            largeH[b] = parentH[b] - smallH[b];
         }
     }
 }

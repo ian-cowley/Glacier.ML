@@ -23,7 +23,7 @@ Console.WriteLine($"  - CPU AVX-512 FMA:      {Vector512.IsHardwareAccelerated &
 Console.WriteLine($"  - CPU AVX2 Vector256:   {Vector256.IsHardwareAccelerated && Avx2.IsSupported}");
 Console.WriteLine($"  - CPU Cores / Threads:  {Environment.ProcessorCount}");
 Console.WriteLine($"  - NVIDIA CUDA dGPU:     {GpuMlAccelerator.IsNvidiaAvailable} (Direct nvcuda.dll PTX)");
-Console.WriteLine($"  - AMD ROCm/HIP APU:     {GpuMlAccelerator.IsAmdAvailable} (Not supported in Glacier.ML)");
+Console.WriteLine($"  - AMD ROCm/HIP APU:     {GpuMlAccelerator.IsAmdAvailable} (Glacier.Gpu HIP COv5 HSACO)");
 Console.WriteLine();
 
 const int numSamples = 100_000;

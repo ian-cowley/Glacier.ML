@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using Glacier.ML.Core;
@@ -8,7 +8,7 @@ namespace Glacier.ML.Trees;
 
 /// <summary>
 /// Multi-threaded Random Forest binary classifier (<c>target &gt; 0.5f</c> -&gt; 1.0f, else 0.0f) outperforming Scikit-Learn.
-/// Trains trees concurrently across CPU cores without the Python GIL.
+/// Trains trees concurrently across CPU cores without the Python GIL, with optional Out-of-Bag (OOB) accuracy scoring.
 /// </summary>
 public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
 {
@@ -16,6 +16,8 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
     private readonly int _maxDepth;
     private readonly int _minSamplesSplit;
     private readonly float _subsampleRatio;
+    private readonly int _seed;
+    private readonly bool _computeOobScore;
     private FastDecisionTree[] _trees = Array.Empty<FastDecisionTree>();
     private int _nFeatures;
 
@@ -23,12 +25,24 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
     public int MaxDepth => _maxDepth;
     public int NFeatures => _nFeatures;
     public FastDecisionTree[] Trees => _trees;
+    public float OutOfBagScore { get; private set; } = float.NaN;
 
     public FastRandomForest(
-        int numTrees = 100, 
-        int maxDepth = 8, 
+        int numTrees = 100,
+        int maxDepth = 8,
         int minSamplesSplit = 2,
         float subsampleRatio = 0.8f)
+        : this(numTrees, maxDepth, minSamplesSplit, subsampleRatio, seed: 42, computeOobScore: false)
+    {
+    }
+
+    public FastRandomForest(
+        int numTrees,
+        int maxDepth,
+        int minSamplesSplit,
+        float subsampleRatio,
+        int seed,
+        bool computeOobScore = false)
     {
         if (numTrees <= 0) throw new ArgumentOutOfRangeException(nameof(numTrees), "NumTrees must be positive.");
         if (maxDepth <= 0) throw new ArgumentOutOfRangeException(nameof(maxDepth), "MaxDepth must be positive.");
@@ -40,6 +54,8 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
         _maxDepth = maxDepth;
         _minSamplesSplit = minSamplesSplit;
         _subsampleRatio = subsampleRatio;
+        _seed = seed;
+        _computeOobScore = computeOobScore;
     }
 
     FastRandomForest IEstimator<FastRandomForest>.Fit(FeatureMatrix features, ReadOnlySpan<float> targets)
@@ -63,23 +79,24 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
         int maxFeatures = totalCols <= 1 ? totalCols : Math.Max(1, (int)MathF.Sqrt(totalCols));
 
         _trees = new FastDecisionTree[_numTrees];
+        bool[][]? oobMasks = _computeOobScore ? new bool[_numTrees][] : null;
 
         fixed (float* pTargets = targets)
         {
             nint targetsPtr = (nint)pTargets;
-            // Fit trees in parallel across all CPU cores with zero heap array copies
             Parallel.For(0, _numTrees, t =>
             {
-                var rng = new Random(42 + t * 31);
-
-                // Bootstrap row sampling indices only - zero feature data copies
+                var rng = new Random(_seed + t * 31);
                 int[] bootstrapIndices = new int[sampleSize];
+                bool[]? inBag = oobMasks != null ? new bool[totalRows] : null;
                 for (int s = 0; s < sampleSize; s++)
                 {
-                    bootstrapIndices[s] = rng.Next(0, totalRows);
+                    int idx = rng.Next(0, totalRows);
+                    bootstrapIndices[s] = idx;
+                    if (inBag != null) inBag[idx] = true;
                 }
+                if (oobMasks != null) oobMasks[t] = inBag!;
 
-                // Feature subsampling (sqrt(p)) for true Random Forest decorrelation
                 int[]? selectedFeatures = null;
                 if (totalCols > 1)
                 {
@@ -100,6 +117,42 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
                 _trees[t] = tree;
             });
         }
+
+        if (oobMasks != null)
+        {
+            int[] oobPosVotes = new int[totalRows];
+            int[] oobTotalVotes = new int[totalRows];
+            float[] rowBuf = new float[totalCols];
+            for (int r = 0; r < totalRows; r++)
+            {
+                features.CopyRowTo(r, rowBuf);
+                for (int t = 0; t < _numTrees; t++)
+                {
+                    if (!oobMasks[t][r])
+                    {
+                        if (_trees[t].PredictRow(rowBuf) > 0.5f) oobPosVotes[r]++;
+                        oobTotalVotes[r]++;
+                    }
+                }
+            }
+
+            int correct = 0, evaluated = 0;
+            for (int r = 0; r < totalRows; r++)
+            {
+                if (oobTotalVotes[r] > 0)
+                {
+                    float pred = oobPosVotes[r] * 2 >= oobTotalVotes[r] ? 1.0f : 0.0f;
+                    float act = targets[r] > 0.5f ? 1.0f : 0.0f;
+                    if (pred == act) correct++;
+                    evaluated++;
+                }
+            }
+            OutOfBagScore = evaluated > 0 ? (float)correct / evaluated : float.NaN;
+        }
+        else
+        {
+            OutOfBagScore = float.NaN;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -119,10 +172,7 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
             for (int r = 0; r < rows; r++)
             {
                 float sum = 0f;
-                for (int t = 0; t < _trees.Length; t++)
-                {
-                    sum += _trees[t].PredictRowColumnar(features, r);
-                }
+                for (int t = 0; t < _trees.Length; t++) sum += _trees[t].PredictRowColumnar(features, r);
                 predictions[r] = (sum / _trees.Length) >= 0.5f ? 1.0f : 0.0f;
             }
         }
@@ -132,7 +182,7 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
             int cols = _nFeatures;
             for (int r = 0; r < rows; r++)
             {
-                predictions[r] = PredictRow(data.Slice(r * cols, cols));
+                predictions[r] = PredictRow(data.Slice((int)((long)r * cols), cols));
             }
         }
     }
@@ -146,12 +196,7 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
             throw new ArgumentException($"Expected {_nFeatures} features but got {row.Length}.", nameof(row));
 
         float sum = 0f;
-        for (int t = 0; t < _trees.Length; t++)
-        {
-            sum += _trees[t].PredictRow(row);
-        }
-
-        // Binary classification majority threshold
+        for (int t = 0; t < _trees.Length; t++) sum += _trees[t].PredictRow(row);
         return (sum / _trees.Length) >= 0.5f ? 1.0f : 0.0f;
     }
 
@@ -164,11 +209,14 @@ public sealed class FastRandomForest : IPredictor, IEstimator<FastRandomForest>
             throw new ArgumentException($"Expected {_nFeatures} features but got {row.Length}.", nameof(row));
 
         float sum = 0f;
-        for (int t = 0; t < _trees.Length; t++)
-        {
-            sum += _trees[t].PredictRow(row);
-        }
-
+        for (int t = 0; t < _trees.Length; t++) sum += _trees[t].PredictRow(row);
         return sum / _trees.Length;
+    }
+
+    internal void RestoreState(FastDecisionTree[] trees, int nFeatures, float outOfBagScore)
+    {
+        _trees = trees;
+        _nFeatures = nFeatures;
+        OutOfBagScore = outOfBagScore;
     }
 }

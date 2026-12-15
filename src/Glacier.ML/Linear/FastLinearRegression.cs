@@ -544,4 +544,11 @@ public sealed class FastLinearRegression : IPredictor, IEstimator<FastLinearRegr
             dst[i] += col[i] * weight;
         }
     }
+
+    internal void RestoreState(float[] weights, float intercept, int nFeatures)
+    {
+        _weights = (float[])weights.Clone();
+        _intercept = intercept;
+        _nFeatures = nFeatures;
+    }
 }

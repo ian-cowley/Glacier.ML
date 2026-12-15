@@ -455,10 +455,8 @@ public class KMeansTests
         Assert.Throws<ArgumentException>(() => unfitted.PredictRow(new float[3]));
         Assert.Throws<ArgumentException>(() => unfitted.Predict(new FeatureMatrix(4, 3), new int[4]));
 
-        var amdKmeans = new KMeans(k: 2, target: GpuTarget.Amd);
-        Assert.Throws<NotSupportedException>(() => amdKmeans.Fit(matrix));
-        var dualKmeans = new KMeans(k: 2, target: GpuTarget.DualGpu);
-        Assert.Throws<NotSupportedException>(() => dualKmeans.Fit(matrix));
+        var invalidKmeans = new KMeans(k: 2, target: (GpuTarget)999);
+        Assert.Throws<NotSupportedException>(() => invalidKmeans.Fit(matrix));
     }
 
     [Theory]
