@@ -1,6 +1,6 @@
 # Tutorial 01: Getting Started with Glacier.ML
 
-This tutorial walks through training a gradient-boosted classifier on a `FeatureMatrix`, running `0.0 B/op` single-row inference, and clustering a `Glacier.Polaris` `DataFrame` without copying float columns.
+This tutorial walks through training a histogram gradient-boosted classifier (`v2.0.1`, targeting `Glacier.Gpu 2.0.0` and `Glacier.Polaris`), computing `0.0 B/op` `LinearTreeSHAP` explanations, and clustering a `Glacier.Polaris` `DataFrame` without copying float columns.
 
 ## Prerequisites
 
@@ -20,12 +20,13 @@ If working inside a local clone:
 dotnet add reference ../Glacier.ML/src/Glacier.ML/Glacier.ML.csproj
 ```
 
-## Step 2: Train a Gradient-Boosted Classifier
+## Step 2: Train a Gradient-Boosted Classifier and Explain Predictions
 
-Build a pinned `FeatureMatrix`, standardize features with `StandardScaler`, and train `FastGradientBoostedClassifier`:
+Build a pinned `FeatureMatrix`, standardize features with `StandardScaler`, train `FastGradientBoostedClassifier`, and explain a row with `TreeShapExplainer`:
 
 ```csharp
 using Glacier.ML.Core;
+using Glacier.ML.Explainability;
 using Glacier.ML.Preprocessing;
 using Glacier.ML.Trees;
 
@@ -57,6 +58,10 @@ Console.WriteLine($"Train Accuracy: {Metrics.Accuracy(labels, preds):P2}");
 
 float margin = gbdt.PredictRawMargin(scaled, rowIndex: 0);
 Console.WriteLine($"Row 0 raw margin: {margin:F4}");
+
+var explainer = new TreeShapExplainer(gbdt);
+double[] shap = new double[4];
+explainer.ExplainRow(scaled.GetRowSpan(0), shap);
 ```
 
 ## Step 3: Cluster a `Glacier.Polaris` DataFrame Zero-Copy
@@ -82,6 +87,6 @@ Run `dotnet run -c Release`, or try the bundled demo (`dotnet run --project samp
 
 ## Next Steps
 
-- Read the [User Manual](../manual.md) for `ResidualLogisticRegression`, `FastPCA`, `PolarisNullHandling`, and CUDA `GpuTarget` flags.
-- Inspect [Architecture](../architecture.md) for flat `DecisionTreeNode[]` layouts and CUDA ring-buffer dispatch.
-- Check [Benchmarks](../benchmarks.md) for AVX-512 vs. RTX 4060 measurements.
+- Read the [User Manual](../manual.md) for `FastGradientBoostedRegressor`, `MlPipeline<TModel>`, `CrossValidator`, `HyperparameterSearch`, `Hdbscan`, `IsolationForest`, and `GpuTarget` flags.
+- Inspect [Architecture](../architecture.md) for `BinnedFeatureStore`, `GbdtCoreEngine`, `CudaMlBackend`, and `HipMlBackend` (`Glacier.Gpu 2.0.0`).
+- Check [Benchmarks](../benchmarks.md) for `v2.0` AVX-512, RTX 4060 CUDA, and Radeon 890M ROCm/HIP measurements.
