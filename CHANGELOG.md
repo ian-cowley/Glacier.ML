@@ -2,13 +2,18 @@
 
 All notable changes to `Glacier.ML` are documented here.
 
+## v2.0.1
+
+- Updated upstream `Glacier.Gpu` NuGet dependency to `2.0.0`.
+- Refreshed `docs/architecture.md`, `docs/manual.md`, `docs/benchmarks.md`, and `docs/tutorials/01_getting_started.md` for `v2.0` dual CUDA/HIP backends, Histogram GBDT, `LinearTreeSHAP`, pipelines/HPO, and `2.0.0` dependencies.
+
 ## v2.0.0
 
 - **Honest Dual NVIDIA CUDA + AMD ROCm/HIP Backends (`CudaMlBackend`, `HipMlBackend`, `GpuMlAccelerator`):**
   - Compiled dual PTX (`glacier_ml_kernels.ptx`) and AMD COv5 HSACO (`glacier_ml_kernels.hsaco` targeting `gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`, `gfx90a`, `gfx942`, `gfx950`) kernels via `Glacier.Gpu` (`CuDriver` + `AmdRdnaEngine`/`HipDriver`) with 64-bit indexing and Wave32/Wave64 safety.
   - Added device-resident GPU `KMeans` E/M loops, `DualGpu` workload sharding, GPU GBDT histograms (`gbdt_hist_fp32`), GPU k-NN distances (`knn_dist_sq_fp32`), and GPU batch TreeSHAP (`treeshap_leaf_fp32`).
   - Explicit `GpuTarget.Nvidia`, `GpuTarget.Amd`, and `GpuTarget.DualGpu` fail loudly when unavailable or failing—never silently falling back to CPU.
-- **SOTA Histogram GBDT & Trees (`FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`, `GbdtCoreEngine`):**
+- **Histogram GBDT & Trees (`FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`, `GbdtCoreEngine`):**
   - Upgraded to `BinnedFeatureStore`, AVX-512 histogram subtraction, LightGBM GOSS and Exclusive Feature Bundling (EFB), optimal $O(K \log K)$ Fisher categorical splits, CatBoost-style symmetric (oblivious) trees (`TreeGrowthMode.SymmetricOblivious`), and learned `NaN` branch routing (`DefaultLeft`).
   - Added multiclass softmax (`MultiClassSoftmax`), L2 (`SquaredError`), `Huber`, and `QuantilePinball` objectives, zero-alloc `PredictRawMargin(ReadOnlySpan<float>)`, `OrderedTargetEncoder`, `FastDecisionTreeRegressor`, and `FastRandomForestRegressor` (ExtraTrees + OOB $R^2$ score).
   - Preserved all v1.2.0 `FastGradientBoostedClassifier` signatures.

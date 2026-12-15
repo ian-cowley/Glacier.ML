@@ -11,7 +11,7 @@
 
 `Glacier.ML` (`v2.0.0`) brings modern classical & tabular machine learning directly into C# and .NET 10+ with Native AOT zero-reflection execution, SIMD AVX-512/AVX2/NEON vectorization, and honest dual NVIDIA CUDA + AMD ROCm/HIP hardware acceleration:
 
-- **SOTA Histogram GBDT (`FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`):** Zero-copy quantile binning, AVX-512 histogram subtraction, LightGBM GOSS & Exclusive Feature Bundling (EFB), optimal $O(K \log K)$ categorical splits, CatBoost-style symmetric (oblivious) trees, learned `NaN` missing-value branch routing, multiclass softmax, L2/Huber/Quantile Pinball objectives, and CUDA/HIP histogram kernels (`gbdt_hist_fp32`).
+- **Histogram GBDT (`FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`):** Zero-copy quantile binning, AVX-512 histogram subtraction, LightGBM GOSS & Exclusive Feature Bundling (EFB), optimal $O(K \log K)$ categorical splits, CatBoost-style symmetric (oblivious) trees, learned `NaN` missing-value branch routing, multiclass softmax, L2/Huber/Quantile Pinball objectives, and CUDA/HIP histogram kernels (`gbdt_hist_fp32`).
 - **Dual-GPU Backends (`GpuMlAccelerator`, `CudaMlBackend`, `HipMlBackend`):** Bare-metal NVIDIA CUDA PTX + AMD ROCm/HIP COv5 `.hsaco` (`gfx1100`, `gfx1150`, `gfx1200/1201`, `gfx90a`, `gfx942`, `gfx950`) via `Glacier.Gpu`, plus `DualGpu` workload sharding. Explicit `Nvidia`/`Amd`/`DualGpu` requests fail loudly if unavailable—never masking silent CPU fallback.
 - **Explainability, Linear & Calibration:** Exact `0.0 B/op` polynomial `LinearTreeSHAP` (`TreeShapExplainer`, CPU + GPU batch `treeshap_leaf_fp32`), `PermutationImportance`, `OrderedTargetEncoder`, `ElasticNetRegression` (Ridge/Lasso/ElasticNet with GAP safe screening), `MultiClassLogisticRegression`, `QuantileLinearRegression`, L-BFGS `FastLogisticRegression`, and `ResidualLogisticRegression`.
 - **Pipelines, HPO & Unsupervised ML:** Zero-reflection `MlPipeline<TModel>`, `KFold`/`StratifiedKFold`/`TimeSeriesSplit` CV, `HalvingSearchCV` & `BayesianTpeSearch`, `SimpleImputer`, `RobustScaler`, `OrdinalEncoder`, `KMeans` / `MiniBatchKMeans`, `Hdbscan`, `IsolationForest` (axis + Extended EIF), `RandomizedPCA`, `Umap`, `TSne`, and AOT `GlacierModelSerializer`.
@@ -26,7 +26,7 @@ Install from NuGet:
 dotnet add package Glacier.ML
 ```
 
-Train a SOTA histogram GBDT classifier with `LinearTreeSHAP` explanations and device-resident CUDA/HIP K-Means:
+Train a histogram GBDT classifier with `LinearTreeSHAP` explanations and device-resident CUDA/HIP K-Means:
 
 ```csharp
 using Glacier.ML.Clustering;
@@ -84,7 +84,7 @@ var pca = df.FitPCA(["f1", "f2", "f3"], nComponents: 2);
 | Area | Estimators & Tools | Mechanics |
 | :--- | :--- | :--- |
 | **Tabular Interop & Pipelines** | `FeatureMatrix`, `PolarisExtensions`, `MlPipeline<TModel>`, `SimpleImputer`, `StandardScaler`, `RobustScaler`, `MinMaxScaler`, `OneHotEncoder`, `OrdinalEncoder`, `OrderedTargetEncoder` | Zero-copy `ReadOnlyMemory<float>[]` over non-null Polaris columns; AOT-safe pipelines & CV/HPO |
-| **SOTA Trees & GBDT** | `FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`, `FastDecisionTree`, `FastDecisionTreeRegressor`, `FastRandomForest`, `FastRandomForestRegressor` | AVX-512 histogram subtraction, GOSS, EFB, $O(K \log K)$ categorical splits, learned `NaN`, symmetric trees, CUDA/HIP |
+| **Trees & GBDT** | `FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`, `FastDecisionTree`, `FastDecisionTreeRegressor`, `FastRandomForest`, `FastRandomForestRegressor` | AVX-512 histogram subtraction, GOSS, EFB, $O(K \log K)$ categorical splits, learned `NaN`, symmetric trees, CUDA/HIP |
 | **Explainability & Linear** | `TreeShapExplainer`, `PermutationImportance`, `ElasticNetRegression`, `MultiClassLogisticRegression`, `QuantileLinearRegression`, `FastLinearRegression`, `FastLogisticRegression`, `ResidualLogisticRegression` | `0.0 B/op` LinearTreeSHAP (+ GPU batch), GAP safe screening, Cholesky/Jacobi, L-BFGS |
 | **Unsupervised & Dual-GPU** | `KMeans`, `MiniBatchKMeans`, `Hdbscan`, `IsolationForest` (EIF), `FastPCA`, `RandomizedPCA`, `Umap`, `TSne`, `GlacierModelSerializer` | Device-resident CUDA PTX + AMD ROCm/HIP `.hsaco` + DualGpu sharding; zero-reflection binary/JSON save/load |
 
@@ -106,7 +106,7 @@ Reproduce with `dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML
 ## Go Deeper
 
 - [Tutorial 01: Getting Started](docs/tutorials/01_getting_started.md) — train a classifier and clusterer from scratch and from a Polaris DataFrame
-- [User Manual](docs/manual.md) — `FeatureMatrix`, preprocessing, SOTA GBDT, TreeSHAP, pipelines, HPO, unsupervised estimators, serialization, and GPU targeting
+- [User Manual](docs/manual.md) — `FeatureMatrix`, preprocessing, Histogram GBDT, TreeSHAP, pipelines, HPO, unsupervised estimators, serialization, and GPU targeting
 - [Architecture](docs/architecture.md) — memory layouts, SIMD kernels, CUDA/HIP dispatch, and flat tree nodes
 - [Benchmarks](docs/benchmarks.md), [Changelog](CHANGELOG.md), and [Demo App](samples/Glacier.ML.Demo/Glacier.ML.Demo.csproj)
 

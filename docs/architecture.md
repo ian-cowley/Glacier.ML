@@ -1,6 +1,6 @@
 # Glacier.ML Architecture
 
-`Glacier.ML` pairs cache-aligned in-memory matrix layouts with hardware-specific SIMD and bare-metal CUDA kernels so classical estimators train without Python marshaling or per-prediction heap allocations.
+`Glacier.ML` (`v2.0.1`) pairs cache-aligned in-memory matrix layouts with hardware-specific SIMD and dual NVIDIA CUDA + AMD ROCm/HIP kernels (via `Glacier.Gpu 2.0.0`) so classical and tabular estimators train and explain without Python marshaling or per-prediction heap allocations.
 
 ---
 
@@ -20,43 +20,45 @@
 flowchart LR
     Polaris["Glacier.Polaris DataFrame"] -->|ToFeatureMatrix zero-copy| FM["FeatureMatrix (Row-Major Pinned or Columnar)"]
     Raw["float[] / float*"] --> FM
-    FM --> Pre["StandardScaler / MinMaxScaler / OneHotEncoder"]
-    FM --> Lin["FastLinearRegression / FastLogisticRegression / ResidualLogisticRegression / FastPCA"]
-    FM --> Tree["FastDecisionTree / FastRandomForest / FastGradientBoostedClassifier (Flat Node Array)"]
-    FM --> KM["KMeans (D=2, D=3, Arbitrary D)"]
-    KM -->|GpuTarget.Cpu / Auto| SIMD["KMeansKernels (AVX-512 / AVX2 / NEON)"]
-    KM -->|GpuTarget.Nvidia / Auto| CUDA["GpuMlAccelerator (PTX + Persistent Ring Buffer)"]
+    FM --> Pre["SimpleImputer / StandardScaler / RobustScaler / OrderedTargetEncoder / MlPipeline"]
+    FM --> Lin["FastLinearRegression / ElasticNetRegression / FastLogisticRegression / MultiClassLogisticRegression / RandomizedPCA"]
+    FM --> Tree["GbdtCoreEngine (BinnedFeatureStore) / FastRandomForest / TreeShapExplainer"]
+    FM --> Unsup["KMeans / MiniBatchKMeans / Hdbscan / IsolationForest / Umap / TSne"]
+    Tree -->|GpuTarget.Cpu / Auto| SIMD["AVX-512 Histogram Subtraction & LinearTreeSHAP"]
+    Tree -->|GpuTarget.Nvidia / Amd / DualGpu| GPU["GpuMlAccelerator / CudaMlBackend / HipMlBackend (Glacier.Gpu 2.0.0)"]
+    Unsup -->|GpuTarget.Nvidia / Amd / DualGpu| GPU
 ```
 
 ---
 
 ## Memory Layouts (`FeatureMatrix`)
 
-- **Row-major pinned (`GC.AllocateArray<float>(..., pinned: true)`):** Optimal for algorithms that read full feature vectors per sample (`KMeans` arbitrary $D$, `FastRandomForest` `PredictRow`, row-major `StandardScaler` streaming).
-- **Columnar zero-copy (`ReadOnlyMemory<float>[]`):** Wraps `Glacier.Polaris` `Series<float>` buffers directly without transposing rows. Column-oriented training paths (`FastDecisionTree.BuildTreeInPlaceColumnar`, columnar Gram accumulation in `FastLinearRegression` and `FastPCA`, columnar `KMeans`) iterate sequentially down each column to keep hardware prefetchers saturated.
-- **Null isolation:** `PolarisExtensions.ToFeatureMatrix` checks `ValidityMask.HasNulls` up front. Non-null `float` columns incur zero copies; nullable columns materialize a sanitized copy according to `PolarisNullHandling`.
+- **Row-major pinned (`GC.AllocateArray<float>(..., pinned: true)`):** Stationary layout for row-major scans (`KMeans`, `FastRandomForest.PredictRow`, `IsolationForest.ScoreRow`, `TreeShapExplainer.ExplainRow`).
+- **Columnar zero-copy (`ReadOnlyMemory<float>[]`):** Wraps non-null `Glacier.Polaris` `Series<float>` buffers directly without copying (`CategoricalSeries`, `EnumSeries`, `BooleanSeries`, and `DecimalSeries` are supported cleanly).
+- **Null isolation:** `PolarisExtensions.ToFeatureMatrix` checks `ValidityMask.HasNulls` up front and applies `PolarisNullHandling` (`Throw`, `ReplaceWithZero`, `ReplaceWithNaN`).
 
 ---
 
-## CPU SIMD Kernels
+## CPU SIMD Kernels & Tree Engine
 
-1. **K-Means (`KMeansKernels`):**
-   - Low-dimensional fast paths for `D = 2` and `D = 3` unroll Euclidean distance across `Vector256` / `Vector128` centroid registers.
-   - `PredictBatchDecomposed` precomputes $\|c_k\|^2$ (`CentroidNormsSq`) and uses triangle-inequality / dot-product decomposition for higher dimensions.
-2. **Linear Algebra, Regularization & L-BFGS (`LinearKernels`, `SymmetricEigenSolver`, `ResidualLogisticRegression`):**
-   - `FastLinearRegression` and `FastPCA` accumulate Gram/covariance sums in `double` precision to prevent catastrophic cancellation in float32, then solve via Cholesky factorization or fall back to a Cyclic Jacobi eigensolver (`SymmetricEigenSolver.SolveDescending`) for rank-deficient inputs.
-   - `ResidualLogisticRegression` standardizes selected rows into a contiguous `float[]` buffer once, evaluates the offset log-loss objective and gradient in parallel (`n >= 16,384`), and converges via two-loop L-BFGS with Armijo backtracking.
-3. **Histogram Tree Splitting & GBDT (`HistogramKernels`, `SplitFinder`, `FastGradientBoostedClassifier`):**
-   - `FastDecisionTree` and `FastRandomForest` discretize continuous features into 256 bins (`byte[]`) and evaluate Gini impurity splits across flat sample-index partitions so `FastRandomForest` never allocates sub-matrices during bootstrap sampling.
-   - `FastGradientBoostedClassifier` builds per-column quantile bin thresholds once (sampling up to `65,536` rows per column), accumulates first- and second-order Newton gradients (`grad`, `hess`), applies L1 soft-thresholding (`_regAlpha`) and L2 leaf damping (`_regLambda`) via leaf-wise best-first splitting, and optionally truncates to `BestIteration` via validation log-loss early stopping.
-   - Trained trees in all tree models pack into contiguous `DecisionTreeNode[]` arrays (value struct with feature index, threshold, left/right child indices, or leaf value) for `0.0 B/op` single-row traversal.
+1. **K-Means & Manifold/Anomaly Kernels (`KMeansKernels`, `Hdbscan`, `IsolationForest`, `Umap`, `TSne`):**
+   - Low-dimensional fast paths for `D = 2` and `D = 3` unroll Euclidean distance across `Vector256` / `Vector128` centroid registers; `PredictBatchDecomposed` precomputes $\|c_k\|^2$ (`CentroidNormsSq`).
+   - `Hdbscan` computes Mutual-Reachability MSTs and GLOSH outlier scores; `IsolationForest` supports standard and Extended EIF hyperplane splits (`0.0 B/op` `ScoreRow`).
+2. **Linear Algebra, GAP Screening, L-BFGS & Randomized SVD:**
+   - `FastLinearRegression` and `FastPCA` accumulate Gram/covariance sums in `double` precision and solve via Cholesky or Cyclic Jacobi (`SymmetricEigenSolver.SolveDescending`).
+   - `ElasticNetRegression` adds GAP safe screening (`useSafeScreening: true`); `MultiClassLogisticRegression`, `QuantileLinearRegression`, `FastLogisticRegression`, and `ResidualLogisticRegression` share L-BFGS solvers; `RandomizedPCA` implements HMT randomized SVD for wide matrices.
+3. **Histogram GBDT (`GbdtCoreEngine`, `BinnedFeatureStore`) & `TreeShapExplainer`:**
+   - `FastGradientBoostedClassifier` and `FastGradientBoostedRegressor` share `BinnedFeatureStore` (`0..254` bins + `MissingBin = 255` for `NaN`), AVX-512 histogram subtraction, LightGBM GOSS & Exclusive Feature Bundling (EFB), $O(K \log K)$ Fisher categorical splits, `TreeGrowthMode.SymmetricOblivious`, learned `NaN` branch routing (`DefaultLeft`), and `BinaryLogLoss`/`MultiClassSoftmax`/`SquaredError`/`Huber`/`QuantilePinball` objectives.
+   - Trained trees pack into contiguous `DecisionTreeNode[]` arrays for `0.0 B/op` `PredictRawMargin(ReadOnlySpan<float>)`; `TreeShapExplainer` provides `0.0 B/op` polynomial `LinearTreeSHAP` (`ExplainRow`).
+4. **Zero-Reflection Pipelines, HPO & AOT Serialization:**
+   - `MlPipeline<TModel>`, `CrossValidator` (`KFold`, `StratifiedKFold`, `TimeSeriesSplit`), `HyperparameterSearch` (`HalvingSearchCV`, `BayesianTpeSearch`), and `GlacierModelSerializer` compile cleanly with `IsAotCompatible` and `EnableTrimAnalyzer`.
 
 ---
 
-## Bare-Metal NVIDIA CUDA Offload (`GpuMlAccelerator`)
+## Dual NVIDIA CUDA + AMD ROCm/HIP Backends (`Glacier.Gpu 2.0.0`)
 
-When `GpuTarget.Nvidia` (or `GpuTarget.Auto` with large batches) is selected and `nvcuda.dll` / `libcuda.so` initializes cleanly:
+`CudaMlBackend`, `HipMlBackend`, and `GpuMlAccelerator` target `Glacier.Gpu 2.0.0` (`CuDriver` + `AmdRdnaEngine`/`HipDriver`) with embedded PTX (`glacier_ml_kernels.ptx`) and AMD COv5 HSACO (`glacier_ml_kernels.hsaco` for `gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`, `gfx90a`, `gfx942`, `gfx950`) featuring 64-bit indexing and Wave32/Wave64 safety:
 
-- `KernelCompiler.NormalizePtxDirectives` targets the runtime SM architecture (`sm_XX`) and loads embedded PTX (`GpuMlKernels.PtxSource`).
-- `GpuMlStreamContext` pools reusable pinned host staging buffers, device allocations, and CUDA streams across calls (`RentContext` / `ReturnContext`).
-- For low-latency vector ops (`VectorAdd`, `VectorFma`), `GpuMlAccelerator` reuses a `PersistentRingBuffer` over unified device-mapped memory via `Glacier.Gpu.Engine` (`NvidiaSassEngine`), deterministically torn down on `AppDomain.CurrentDomain.ProcessExit` or `ShutdownRingBuffer()`.
+- Device-resident `KMeans` E/M loops and `DualGpu` workload sharding.
+- GPU GBDT histograms (`gbdt_hist_fp32`), GPU k-NN distances (`knn_dist_sq_fp32`), GPU batch TreeSHAP (`treeshap_leaf_fp32`, `5.22x` speedup on RTX 4060 for 20k batch), and `PersistentRingBuffer` vector ops (`VectorAdd`, `VectorFma`).
+- Explicit `GpuTarget.Nvidia`, `GpuTarget.Amd`, and `GpuTarget.DualGpu` requests fail loudly with `PlatformNotSupportedException` / `NotSupportedException` when requested hardware is absent rather than silently falling back to CPU.

@@ -1,6 +1,6 @@
-# Glacier.ML User Manual (`v2.0.0`)
+# Glacier.ML User Manual (`v2.0.1`)
 
-This manual documents the public API in `Glacier.ML` as implemented in `src/Glacier.ML`.
+This manual documents the public API in `Glacier.ML` (`v2.0.1`, targeting `Glacier.Gpu 2.0.0` and `Glacier.Polaris`) as implemented in `src/Glacier.ML`.
 
 ---
 
@@ -70,7 +70,7 @@ Convenience extension methods:
 
 ---
 
-## 5. Trees, SOTA GBDT & Explainability
+## 5. Trees, Histogram GBDT & Explainability
 
 ### `FastGradientBoostedClassifier` & `FastGradientBoostedRegressor`
 
@@ -78,7 +78,7 @@ Histogram Newton GBDT engines sharing `BinnedFeatureStore` (`0..254` thresholds 
 
 - **Objectives (`GbdtObjective`):** `BinaryLogLoss`, `MultiClassSoftmax`, `SquaredError`, `Huber`, `QuantilePinball`.
 - **Tree Growth (`TreeGrowthMode`):** `LeafWise` *(LightGBM-style best-first)* and `SymmetricOblivious` *(CatBoost-style shared level splits)*.
-- **SOTA Algorithms:** AVX-512 histogram subtraction, LightGBM **GOSS** (`enableGoss`), **EFB** sparse column bundling (`enableEfb`), optimal $O(K \log K)$ Fisher **categorical splits** (`categoricalFeatures`), **learned `NaN` routing** (`DefaultLeft`), validation early stopping, `0.0 B/op` `PredictRawMargin(ReadOnlySpan<float>)`, and NVIDIA CUDA / AMD ROCm/HIP `gbdt_hist_fp32` histogram kernels.
+- **Histogram GBDT Features:** AVX-512 histogram subtraction, LightGBM **GOSS** (`enableGoss`), **EFB** sparse column bundling (`enableEfb`), optimal $O(K \log K)$ Fisher **categorical splits** (`categoricalFeatures`), **learned `NaN` routing** (`DefaultLeft`), validation early stopping, `0.0 B/op` `PredictRawMargin(ReadOnlySpan<float>)`, and NVIDIA CUDA / AMD ROCm/HIP `gbdt_hist_fp32` histogram kernels.
 
 ### `FastDecisionTree`, `FastRandomForest`, `FastDecisionTreeRegressor`, `FastRandomForestRegressor`
 

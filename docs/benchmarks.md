@@ -69,7 +69,7 @@ dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.cspr
 
 ---
 
-## 4. `v2.0.0` SOTA GBDT, LinearTreeSHAP & Extended Suite
+## 4. `v2.0.0` Histogram GBDT, LinearTreeSHAP & Extended Suite
 
 | Workload | Configuration / Backend | Elapsed Time | Notes / Speedup |
 | :--- | :--- | ---: | :--- |
