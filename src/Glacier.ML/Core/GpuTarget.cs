@@ -6,28 +6,27 @@ namespace Glacier.ML.Core;
 public enum GpuTarget
 {
     /// <summary>
-    /// Automatically selects NVIDIA CUDA when supported for the operation and batch size, otherwise SIMD CPU.
+    /// Automatically selects NVIDIA CUDA or AMD ROCm/HIP when supported and above crossover thresholds, otherwise SIMD CPU.
     /// </summary>
     Auto = 0,
 
     /// <summary>
-    /// Targets bare-metal NVIDIA CUDA acceleration where supported (KMeans assignment and ring-buffer vector ops).
-    /// CPU-only operations throw <see cref="System.NotSupportedException"/> if explicitly forced to Nvidia.
+    /// Requires bare-metal NVIDIA CUDA acceleration. Fails loudly with an exception if CUDA is unavailable or errors; never falls back silently to CPU.
     /// </summary>
     Nvidia = 1,
 
     /// <summary>
-    /// Reserved for AMD ROCm/HIP acceleration (currently unsupported in Glacier.ML; throws <see cref="System.NotSupportedException"/>).
+    /// Requires AMD ROCm/HIP acceleration via <c>Glacier.Gpu.Engines.AmdRdnaEngine</c>. Fails loudly if HIP is unavailable or errors; never falls back silently to CPU.
     /// </summary>
     Amd = 2,
 
     /// <summary>
-    /// Reserved for dual-GPU workload distribution (currently unsupported in Glacier.ML; throws <see cref="System.NotSupportedException"/>).
+    /// Requires dual-GPU co-execution across both NVIDIA CUDA and AMD ROCm/HIP. Fails loudly if either GPU backend is unavailable.
     /// </summary>
     DualGpu = 3,
 
     /// <summary>
-    /// Forces CPU-only execution with AVX-512 / AVX2 SIMD vectorization.
+    /// Forces CPU-only execution with AVX-512 / AVX2 / NEON SIMD vectorization.
     /// </summary>
     Cpu = 4
 }

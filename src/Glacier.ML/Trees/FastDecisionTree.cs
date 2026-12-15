@@ -343,4 +343,10 @@ public sealed class FastDecisionTree : IPredictor, IEstimator<FastDecisionTree>
 
         return _nodes[curr].LeafValue;
     }
+
+    internal void RestoreState(DecisionTreeNode[] nodes, int nFeatures)
+    {
+        _nodes = (DecisionTreeNode[])nodes.Clone();
+        _nFeatures = nFeatures;
+    }
 }

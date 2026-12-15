@@ -306,4 +306,207 @@ public static class SplitFinder
         float weightedGini = (leftTotal * invTotal) * leftGini + (rightTotal * invTotal) * rightGini;
         return currentGini - weightedGini;
     }
+
+    /// <summary>
+    /// Evaluates the best variance-reduction (MSE) split threshold for regression trees.
+    /// Supports exact scan for small nodes (count &lt;= 32), histogram scan for larger nodes,
+    /// and ExtraTrees randomized threshold selection.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static (float threshold, float gain) FindBestSplitRegression(
+        ReadOnlySpan<float> featureValues,
+        ReadOnlySpan<float> targets,
+        ReadOnlySpan<int> sampleIndices,
+        bool extraTreesRandom = false,
+        Random? rng = null)
+    {
+        int count = sampleIndices.Length;
+        if (count < 2) return (0f, 0f);
+
+        double sumY = 0.0;
+        double sumSqY = 0.0;
+        float minVal = float.PositiveInfinity;
+        float maxVal = float.NegativeInfinity;
+        int finiteCount = 0;
+
+        for (int i = 0; i < count; i++)
+        {
+            int idx = sampleIndices[i];
+            double y = targets[idx];
+            sumY += y;
+            sumSqY += y * y;
+
+            float v = featureValues[idx];
+            if (!float.IsNaN(v))
+            {
+                finiteCount++;
+                if (v < minVal) minVal = v;
+                if (v > maxVal) maxVal = v;
+            }
+        }
+
+        if (finiteCount == 0 || (maxVal <= minVal && finiteCount == count))
+            return (0f, 0f);
+
+        double totalVar = (sumSqY - (sumY * sumY) / count);
+        if (totalVar <= 1e-12) return (0f, 0f);
+
+        if (extraTreesRandom && maxVal > minVal)
+        {
+            float randThresh = minVal + (float)(rng ?? Random.Shared).NextDouble() * (maxVal - minVal);
+            double leftSum = 0.0;
+            int leftCount = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int idx = sampleIndices[i];
+                float v = featureValues[idx];
+                if (!float.IsNaN(v) && v <= randThresh)
+                {
+                    leftSum += targets[idx];
+                    leftCount++;
+                }
+            }
+            int rightCount = count - leftCount;
+            if (leftCount == 0 || rightCount == 0) return (0f, 0f);
+            double rightSum = sumY - leftSum;
+            double gain = (leftSum * leftSum) / leftCount + (rightSum * rightSum) / rightCount - (sumY * sumY) / count;
+            return ((float)randThresh, (float)(gain / count));
+        }
+
+        if (count <= 32)
+        {
+            Span<float> vals = stackalloc float[count];
+            Span<float> ys = stackalloc float[count];
+            int fCnt = 0;
+            int nanTail = count;
+            for (int i = 0; i < count; i++)
+            {
+                int idx = sampleIndices[i];
+                float v = featureValues[idx];
+                if (float.IsNaN(v))
+                {
+                    nanTail--;
+                    vals[nanTail] = v;
+                    ys[nanTail] = targets[idx];
+                }
+                else
+                {
+                    vals[fCnt] = v;
+                    ys[fCnt] = targets[idx];
+                    fCnt++;
+                }
+            }
+
+            for (int i = 1; i < fCnt; i++)
+            {
+                float kv = vals[i], ky = ys[i];
+                int j = i - 1;
+                while (j >= 0 && vals[j] > kv) { vals[j + 1] = vals[j]; ys[j + 1] = ys[j]; j--; }
+                vals[j + 1] = kv; ys[j + 1] = ky;
+            }
+
+            double bestGain = 0.0;
+            float bestThresh = 0f;
+            double leftSum = 0.0;
+            double parentScore = (sumY * sumY) / count;
+
+            for (int i = 0; i < fCnt; i++)
+            {
+                leftSum += ys[i];
+                int leftCount = i + 1;
+                if (leftCount == count) break;
+                if (i + 1 < fCnt && vals[i] == vals[i + 1]) continue;
+                int rightCount = count - leftCount;
+                double rightSum = sumY - leftSum;
+                double gain = (leftSum * leftSum) / leftCount + (rightSum * rightSum) / rightCount - parentScore;
+                if (gain > bestGain)
+                {
+                    bestGain = gain;
+                    bestThresh = vals[i];
+                }
+            }
+            return (bestThresh, (float)(bestGain / count));
+        }
+
+        const int MaxSamples = 256;
+        Span<float> sampleVals = stackalloc float[MaxSamples];
+        int sampled = 0;
+        for (int s = 0; s < MaxSamples; s++)
+        {
+            int idx = sampleIndices[(int)((long)s * (count - 1) / (MaxSamples - 1))];
+            float v = featureValues[idx];
+            if (!float.IsNaN(v)) sampleVals[sampled++] = v;
+        }
+
+        Span<float> thresholds = stackalloc float[255];
+        int numThresholds = 0;
+        if (sampled > 0)
+        {
+            MemoryExtensions.Sort(sampleVals[..sampled]);
+            for (int i = 0; i < sampled && numThresholds < 255; i++)
+            {
+                float v = sampleVals[i];
+                if (v >= maxVal) break;
+                if (numThresholds == 0 || v > thresholds[numThresholds - 1]) thresholds[numThresholds++] = v;
+            }
+        }
+        if (numThresholds == 0) { thresholds[0] = minVal; numThresholds = 1; }
+        if (finiteCount < count && thresholds[numThresholds - 1] < maxVal)
+        {
+            if (numThresholds < 255) thresholds[numThresholds++] = maxVal;
+            else thresholds[254] = maxVal;
+        }
+
+        ReadOnlySpan<float> activeThresh = thresholds[..numThresholds];
+        float[]? rentedVals = null;
+        float[]? rentedTargets = null;
+        byte[]? rentedBins = null;
+
+        try
+        {
+            Span<float> vBuf = count <= 1024 ? stackalloc float[count] : (rentedVals = ArrayPool<float>.Shared.Rent(count)).AsSpan(0, count);
+            Span<float> yBuf = count <= 1024 ? stackalloc float[count] : (rentedTargets = ArrayPool<float>.Shared.Rent(count)).AsSpan(0, count);
+            Span<byte> bBuf = count <= 1024 ? stackalloc byte[count] : (rentedBins = ArrayPool<byte>.Shared.Rent(count)).AsSpan(0, count);
+
+            for (int i = 0; i < count; i++)
+            {
+                int idx = sampleIndices[i];
+                vBuf[i] = featureValues[idx];
+                yBuf[i] = targets[idx];
+            }
+
+            HistogramKernels.DiscretizeFeature(vBuf, activeThresh, bBuf);
+            Span<float> histSum = stackalloc float[256];
+            Span<int> histCounts = stackalloc int[256];
+            HistogramKernels.BuildHistogram(bBuf, yBuf, histSum, histCounts);
+
+            double bestGain = 0.0;
+            float bestThresh = 0f;
+            double leftSum = 0.0;
+            int leftCount = 0;
+            double parentScore = (sumY * sumY) / count;
+
+            for (int b = 0; b < numThresholds; b++)
+            {
+                leftCount += histCounts[b];
+                leftSum += histSum[b];
+                int rightCount = count - leftCount;
+                if (leftCount == 0 || rightCount == 0) continue;
+                double rightSum = sumY - leftSum;
+                double gain = (leftSum * leftSum) / leftCount + (rightSum * rightSum) / rightCount - parentScore;
+                if (gain > bestGain)
+                {
+                    bestGain = gain;
+                    bestThresh = activeThresh[b];
+                }
+            }
+            return (bestThresh, (float)(bestGain / count));
+        }
+        finally
+        {
+            if (rentedVals != null) ArrayPool<float>.Shared.Return(rentedVals);
+            if (rentedTargets != null) ArrayPool<float>.Shared.Return(rentedTargets);
+            if (rentedBins != null) ArrayPool<byte>.Shared.Return(rentedBins);
+        }
+    }
 }

@@ -34,6 +34,11 @@ public sealed class ResidualLogisticRegression
     public int FeatureCount => _featureCount;
     public int Iterations => _iterations;
     public bool Converged => _converged;
+    public double L2Regularization => _l2Regularization;
+    public int MaxIterations => _maxIterations;
+    public double Tolerance => _tolerance;
+    public int HistorySize => _historySize;
+    public bool Standardize => _standardize;
 
     public ResidualLogisticRegression(
         double l2Regularization = 25.0,
@@ -118,136 +123,17 @@ public sealed class ResidualLogisticRegression
 
         int dim = nFeat + 1;
         double[] x = new double[dim];
-        double[] grad = new double[dim];
-        double[] nextX = new double[dim];
-        double[] nextGrad = new double[dim];
-        double[] dir = new double[dim];
 
-        double loss = EvaluateObjectiveAndGradient(zFlat, yTrain, baseTrain, n, nFeat, x, grad);
-        if (MaxAbs(grad) <= _tolerance)
-        {
-            ApplySolution(x);
-            return;
-        }
+        var (iters, converged, _) = LbfgsSolver.Minimize(
+            x,
+            (ReadOnlySpan<double> parameters, Span<double> gradOut) =>
+                EvaluateObjectiveAndGradient(zFlat, yTrain, baseTrain, n, nFeat, parameters, gradOut),
+            _maxIterations,
+            _tolerance,
+            _historySize);
 
-        var sHist = new double[_historySize][];
-        var yHist = new double[_historySize][];
-        var rhoHist = new double[_historySize];
-        double[] q = new double[dim];
-        double[] alpha = new double[_historySize];
-        int histCount = 0;
-        int histHead = 0;
-        double hDiag = 1.0;
-
-        _converged = false;
-        for (int iter = 0; iter < _maxIterations; iter++)
-        {
-            _iterations = iter + 1;
-
-            // L-BFGS two-loop recursion: dir = -H_k * grad
-            Array.Copy(grad, q, dim);
-            for (int k = 0; k < histCount; k++)
-            {
-                int slot = (histHead - 1 - k + _historySize) % _historySize;
-                alpha[k] = rhoHist[slot] * Dot(sHist[slot], q);
-                AddScaled(q, yHist[slot], -alpha[k]);
-            }
-
-            for (int j = 0; j < dim; j++)
-            {
-                dir[j] = hDiag * q[j];
-            }
-
-            for (int k = histCount - 1; k >= 0; k--)
-            {
-                int slot = (histHead - 1 - k + _historySize) % _historySize;
-                double beta = rhoHist[slot] * Dot(yHist[slot], dir);
-                AddScaled(dir, sHist[slot], alpha[k] - beta);
-            }
-
-            for (int j = 0; j < dim; j++)
-            {
-                dir[j] = -dir[j];
-            }
-
-            double dirDeriv = Dot(grad, dir);
-            if (dirDeriv >= 0.0 || !double.IsFinite(dirDeriv))
-            {
-                // Reset to steepest descent
-                for (int j = 0; j < dim; j++) dir[j] = -grad[j];
-                histCount = 0;
-                hDiag = 1.0;
-                dirDeriv = Dot(grad, dir);
-                if (dirDeriv >= 0.0)
-                {
-                    break;
-                }
-            }
-
-            // Armijo backtracking line search
-            double step = 1.0;
-            bool accepted = false;
-            double nextLoss = loss;
-            for (int ls = 0; ls < 32; ls++)
-            {
-                for (int j = 0; j < dim; j++)
-                {
-                    nextX[j] = x[j] + step * dir[j];
-                }
-
-                nextLoss = EvaluateObjectiveAndGradient(zFlat, yTrain, baseTrain, n, nFeat, nextX, nextGrad);
-                if (double.IsFinite(nextLoss) && nextLoss <= loss + 1e-4 * step * dirDeriv)
-                {
-                    accepted = true;
-                    break;
-                }
-                step *= 0.5;
-            }
-
-            if (!accepted)
-            {
-                break;
-            }
-
-            double[] sVec = new double[dim];
-            double[] yVec = new double[dim];
-            double sy = 0.0;
-            double yy = 0.0;
-            double maxStepMove = 0.0;
-            for (int j = 0; j < dim; j++)
-            {
-                double sj = nextX[j] - x[j];
-                double yj = nextGrad[j] - grad[j];
-                sVec[j] = sj;
-                yVec[j] = yj;
-                sy += sj * yj;
-                yy += yj * yj;
-                double absMove = Math.Abs(sj);
-                if (absMove > maxStepMove) maxStepMove = absMove;
-            }
-
-            Array.Copy(nextX, x, dim);
-            Array.Copy(nextGrad, grad, dim);
-            double relLossDrop = Math.Abs(loss - nextLoss) / Math.Max(1.0, Math.Abs(loss));
-            loss = nextLoss;
-
-            if (MaxAbs(grad) <= _tolerance || (maxStepMove < 1e-12 && relLossDrop < 1e-12))
-            {
-                _converged = true;
-                break;
-            }
-
-            if (sy > 1e-12 * Math.Sqrt(Dot(sVec, sVec) * yy) && yy > 1e-24)
-            {
-                sHist[histHead] = sVec;
-                yHist[histHead] = yVec;
-                rhoHist[histHead] = 1.0 / sy;
-                hDiag = sy / yy;
-                histHead = (histHead + 1) % _historySize;
-                if (histCount < _historySize) histCount++;
-            }
-        }
-
+        _iterations = iters;
+        _converged = converged;
         ApplySolution(x);
     }
 
@@ -423,14 +309,14 @@ public sealed class ResidualLogisticRegression
         }
     }
 
-    private double EvaluateObjectiveAndGradient(
+    private unsafe double EvaluateObjectiveAndGradient(
         float[] zFlat,
         double[] yTrain,
         double[] baseTrain,
         int n,
         int nFeat,
-        double[] parameters,
-        double[] gradOut)
+        ReadOnlySpan<double> parameters,
+        Span<double> gradOut)
     {
         double bias = parameters[0];
         int dim = nFeat + 1;
@@ -447,41 +333,46 @@ public sealed class ResidualLogisticRegression
             double[][] partialGw = new double[workers][];
             for (int w = 0; w < workers; w++) partialGw[w] = new double[nFeat];
 
-            Parallel.For(0, workers, w =>
+            fixed (double* pParam = parameters)
             {
-                int start = w * chunk;
-                if (start >= n) return;
-                int end = Math.Min(n, start + chunk);
-                double[] gw = partialGw[w];
-                double locLoss = 0.0;
-                double locGb = 0.0;
-
-                for (int i = start; i < end; i++)
+                nint paramAddr = (nint)pParam;
+                Parallel.For(0, workers, w =>
                 {
-                    int off = i * nFeat;
-                    double z = baseTrain[i] + bias;
-                    for (int c = 0; c < nFeat; c++)
+                    int start = w * chunk;
+                    if (start >= n) return;
+                    int end = Math.Min(n, start + chunk);
+                    double* pP = (double*)paramAddr;
+                    double[] gw = partialGw[w];
+                    double locLoss = 0.0;
+                    double locGb = 0.0;
+
+                    for (int i = start; i < end; i++)
                     {
-                        z += zFlat[off + c] * parameters[c + 1];
+                        int off = i * nFeat;
+                        double z = baseTrain[i] + bias;
+                        for (int c = 0; c < nFeat; c++)
+                        {
+                            z += zFlat[off + c] * pP[c + 1];
+                        }
+
+                        double y = yTrain[i];
+                        locLoss += Math.Max(z, 0.0) - z * y + Math.Log(1.0 + Math.Exp(-Math.Abs(z)));
+                        double diff = Sigmoid(z) - y;
+                        locGb += diff;
+                        for (int c = 0; c < nFeat; c++)
+                        {
+                            gw[c] += diff * zFlat[off + c];
+                        }
                     }
 
-                    double y = yTrain[i];
-                    locLoss += Math.Max(z, 0.0) - z * y + Math.Log(1.0 + Math.Exp(-Math.Abs(z)));
-                    double diff = Sigmoid(z) - y;
-                    locGb += diff;
-                    for (int c = 0; c < nFeat; c++)
-                    {
-                        gw[c] += diff * zFlat[off + c];
-                    }
-                }
-
-                partialLoss[w] = locLoss;
-                partialGb[w] = locGb;
-            });
+                    partialLoss[w] = locLoss;
+                    partialGb[w] = locGb;
+                });
+            }
 
             totalNll = 0.0;
             gb = 0.0;
-            Array.Clear(gradOut, 0, dim);
+            gradOut.Slice(0, dim).Clear();
             for (int w = 0; w < workers; w++)
             {
                 totalNll += partialLoss[w];
@@ -497,7 +388,7 @@ public sealed class ResidualLogisticRegression
         {
             totalNll = 0.0;
             gb = 0.0;
-            Array.Clear(gradOut, 0, dim);
+            gradOut.Slice(0, dim).Clear();
             for (int i = 0; i < n; i++)
             {
                 int off = i * nFeat;
@@ -576,29 +467,21 @@ public sealed class ResidualLogisticRegression
         return ez / (1.0 + ez);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static double Dot(double[] a, double[] b)
+    internal void RestoreState(
+        double bias,
+        double[] weights,
+        double[] featureMeans,
+        double[] featureStds,
+        int featureCount,
+        int iterations,
+        bool converged)
     {
-        double sum = 0.0;
-        for (int i = 0; i < a.Length; i++) sum += a[i] * b[i];
-        return sum;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void AddScaled(double[] target, double[] addend, double scale)
-    {
-        for (int i = 0; i < target.Length; i++) target[i] += scale * addend[i];
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static double MaxAbs(double[] v)
-    {
-        double best = 0.0;
-        for (int i = 0; i < v.Length; i++)
-        {
-            double a = Math.Abs(v[i]);
-            if (a > best) best = a;
-        }
-        return best;
+        _bias = bias;
+        _weights = (double[])weights.Clone();
+        _featureMeans = (double[])featureMeans.Clone();
+        _featureStds = (double[])featureStds.Clone();
+        _featureCount = featureCount;
+        _iterations = iterations;
+        _converged = converged;
     }
 }

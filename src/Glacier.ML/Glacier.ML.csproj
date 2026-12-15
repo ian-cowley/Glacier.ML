@@ -3,8 +3,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.2.0</Version>
-    <PackageReleaseNotes>v1.2.0: Added ResidualLogisticRegression (L-BFGS with base-logit offset and L2 regularization) and FastGradientBoostedClassifier (histogram Newton GBDT with initScores, L1/L2 leaf regularization, subsampling, and early stopping).</PackageReleaseNotes>
+    <Version>2.0.0</Version>
+    <PackageReleaseNotes>v2.0.0: Dual NVIDIA CUDA + AMD ROCm/HIP acceleration, SOTA GBDT (histogram subtraction, GOSS, EFB, categorical splits, symmetric trees, learned NaN routing, multiclass/regression/Huber/Quantile objectives), OrderedTargetEncoder, LinearTreeSHAP, ElasticNet with GAP safe screening, MlPipeline, StratifiedKFold/ASHA/TPE HPO, HDBSCAN, IsolationForest (EIF), RandomizedPCA, UMAP/t-SNE, and AOT serialization.</PackageReleaseNotes>
     <PackageId>Glacier.ML</PackageId>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier</Company>
@@ -15,6 +15,7 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
@@ -22,7 +23,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Glacier.ML.Tests" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="Kernels\glacier_ml_kernels.ptx" />
+    <EmbeddedResource Include="Kernels\glacier_ml_kernels.hsaco" />
   </ItemGroup>
 
   <ItemGroup>

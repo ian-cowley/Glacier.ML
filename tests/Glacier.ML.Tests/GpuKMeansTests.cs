@@ -93,22 +93,8 @@ public class GpuKMeansTests
     [Theory]
     [InlineData(GpuTarget.Amd)]
     [InlineData(GpuTarget.DualGpu)]
-    public void GpuMlAccelerator_UnsupportedGpuTargets_ThrowNotSupportedException(GpuTarget target)
+    public void GpuMlAccelerator_CpuOnlyMatrixOps_ThrowNotSupportedForAllGpuTargets(GpuTarget target)
     {
-        float[] samples = new float[16];
-        float[] centroids = new float[8];
-        int[] assignments = new int[4];
-        float[] a = new float[64];
-        float[] b = new float[64];
-        float[] dest = new float[64];
-
-        Assert.Throws<NotSupportedException>(() =>
-            GpuMlAccelerator.AssignClustersGpu(samples, centroids, assignments, 4, 2, 4, target));
-        Assert.Throws<NotSupportedException>(() =>
-            GpuMlAccelerator.VectorAdd(a, b, dest, target));
-        Assert.Throws<NotSupportedException>(() =>
-            GpuMlAccelerator.VectorFma(a, b, dest, 2.0f, target));
-
         using var matrix = new FeatureMatrix(4, 2);
         float[] gram = new float[4];
         float[] weights = new float[4];
