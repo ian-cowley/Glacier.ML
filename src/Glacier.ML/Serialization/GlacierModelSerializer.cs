@@ -19,6 +19,12 @@ public static partial class GlacierModelSerializer
 {
     private const uint MagicHeader = 0x52434C47; // "GLCR"
     private const int CurrentFormatVersion = 2;
+    private const int MaxArrayElements = 64 * 1024 * 1024;
+    private const int MaxTreeCount = 100_000;
+    private const int MaxNodesPerTree = 1_000_000;
+    private const int MaxMaskCount = 64 * 1024 * 1024;
+    private const int MaxFeatures = 1_000_000;
+    private const int MaxTreeDepthLimit = 1024;
 
     private enum ModelKind : byte
     {
@@ -196,7 +202,10 @@ public static partial class GlacierModelSerializer
         int maxDepth = br.ReadInt32();
         int minSplit = br.ReadInt32();
         int nFeatures = br.ReadInt32();
+        if (nFeatures < 0 || nFeatures > MaxFeatures)
+            throw new InvalidDataException($"Invalid decision tree feature count: {nFeatures}.");
         DecisionTreeNode[] nodes = ReadDecisionTreeNodes(br);
+        ValidateDecisionTreeGraph(nodes, nFeatures);
 
         var model = new FastDecisionTree(maxDepth, minSplit);
         model.RestoreState(nodes, nFeatures);
@@ -233,13 +242,18 @@ public static partial class GlacierModelSerializer
         int nFeatures = br.ReadInt32();
         float oob = br.ReadSingle();
         int count = br.ReadInt32();
+        if (count < 0 || count > MaxTreeCount)
+            throw new InvalidDataException($"Invalid RandomForest tree count: {count}.");
         var trees = new FastDecisionTree[count];
         for (int i = 0; i < count; i++)
         {
             int td = br.ReadInt32();
             int tms = br.ReadInt32();
             int tnf = br.ReadInt32();
+            if (tnf < 0 || tnf > MaxFeatures)
+                throw new InvalidDataException($"Invalid tree feature count: {tnf}.");
             DecisionTreeNode[] nodes = ReadDecisionTreeNodes(br);
+            ValidateDecisionTreeGraph(nodes, tnf);
             var tree = new FastDecisionTree(td, tms);
             tree.RestoreState(nodes, tnf);
             trees[i] = tree;
@@ -395,6 +409,8 @@ public static partial class GlacierModelSerializer
     private static float[] ReadFloatArray(BinaryReader br)
     {
         int len = br.ReadInt32();
+        if (len < 0 || len > MaxArrayElements)
+            throw new InvalidDataException($"Invalid float array length: {len}.");
         var arr = new float[len];
         for (int i = 0; i < len; i++) arr[i] = br.ReadSingle();
         return arr;
@@ -409,6 +425,8 @@ public static partial class GlacierModelSerializer
     private static double[] ReadDoubleArray(BinaryReader br)
     {
         int len = br.ReadInt32();
+        if (len < 0 || len > MaxArrayElements)
+            throw new InvalidDataException($"Invalid double array length: {len}.");
         var arr = new double[len];
         for (int i = 0; i < len; i++) arr[i] = br.ReadDouble();
         return arr;
@@ -432,6 +450,8 @@ public static partial class GlacierModelSerializer
     private static DecisionTreeNode[] ReadDecisionTreeNodes(BinaryReader br)
     {
         int len = br.ReadInt32();
+        if (len < 0 || len > MaxNodesPerTree)
+            throw new InvalidDataException($"Invalid decision tree node count: {len}.");
         var nodes = new DecisionTreeNode[len];
         for (int i = 0; i < len; i++)
         {
@@ -446,6 +466,77 @@ public static partial class GlacierModelSerializer
             };
         }
         return nodes;
+    }
+
+    private static void ValidateDecisionTreeGraph(DecisionTreeNode[] nodes, int featureCount)
+    {
+        if (nodes.Length == 0) return;
+        byte[] state = new byte[nodes.Length]; // 0=unvisited, 1=visiting, 2=done
+        var stack = new Stack<(int Idx, int Depth, bool Exit)>();
+        stack.Push((0, 0, false));
+        while (stack.Count > 0)
+        {
+            var (idx, depth, exit) = stack.Pop();
+            if (exit) { state[idx] = 2; continue; }
+            if (state[idx] == 2) continue;
+            if (state[idx] == 1)
+                throw new InvalidDataException($"Cycle detected in serialized decision tree at node {idx}.");
+            if (depth > MaxTreeDepthLimit)
+                throw new InvalidDataException($"Serialized decision tree exceeds maximum depth ({MaxTreeDepthLimit}).");
+
+            ref readonly var node = ref nodes[idx];
+            if (node.IsLeaf)
+            {
+                state[idx] = 2;
+                continue;
+            }
+            if (featureCount <= 0 || (uint)node.FeatureIndex >= (uint)featureCount)
+                throw new InvalidDataException($"Decision tree node {idx} references invalid feature index {node.FeatureIndex} (featureCount={featureCount}).");
+            if ((uint)node.LeftChild >= (uint)nodes.Length || (uint)node.RightChild >= (uint)nodes.Length)
+                throw new InvalidDataException($"Decision tree node {idx} has out-of-range child indices ({node.LeftChild}, {node.RightChild}).");
+
+            state[idx] = 1;
+            stack.Push((idx, depth, true));
+            stack.Push((node.RightChild, depth + 1, false));
+            stack.Push((node.LeftChild, depth + 1, false));
+        }
+    }
+
+    private static void ValidateBoostedTreeGraph(BoostedTreeNode[] nodes, int featureCount, int maskCount)
+    {
+        if (nodes.Length == 0) return;
+        byte[] state = new byte[nodes.Length];
+        var stack = new Stack<(int Idx, int Depth, bool Exit)>();
+        stack.Push((0, 0, false));
+        while (stack.Count > 0)
+        {
+            var (idx, depth, exit) = stack.Pop();
+            if (exit) { state[idx] = 2; continue; }
+            if (state[idx] == 2) continue;
+            if (state[idx] == 1)
+                throw new InvalidDataException($"Cycle detected in serialized GBDT tree at node {idx}.");
+            if (depth > MaxTreeDepthLimit)
+                throw new InvalidDataException($"Serialized GBDT tree exceeds maximum depth ({MaxTreeDepthLimit}).");
+
+            ref readonly var node = ref nodes[idx];
+            if (node.IsLeaf)
+            {
+                state[idx] = 2;
+                continue;
+            }
+            if (featureCount <= 0 || (uint)node.FeatureIndex >= (uint)featureCount)
+                throw new InvalidDataException($"GBDT node {idx} references invalid feature index {node.FeatureIndex} (featureCount={featureCount}).");
+            if ((uint)node.LeftChild >= (uint)nodes.Length || (uint)node.RightChild >= (uint)nodes.Length)
+                throw new InvalidDataException($"GBDT node {idx} has out-of-range child indices ({node.LeftChild}, {node.RightChild}).");
+            if (node.CategoricalMaskLength < 0 ||
+                (node.CategoricalMaskLength > 0 && (node.CategoricalMaskOffset < 0 || (long)node.CategoricalMaskOffset + node.CategoricalMaskLength > maskCount)))
+                throw new InvalidDataException($"GBDT node {idx} has out-of-range categorical mask slice.");
+
+            state[idx] = 1;
+            stack.Push((idx, depth, true));
+            stack.Push((node.RightChild, depth + 1, false));
+            stack.Push((node.LeftChild, depth + 1, false));
+        }
     }
 
     private readonly record struct GbdtHeader(
@@ -558,20 +649,28 @@ public static partial class GlacierModelSerializer
     private static void ReadAndRestoreGbdtState(BinaryReader br, GbdtCoreEngine engine, int numClasses)
     {
         int featureCount = br.ReadInt32();
+        if (featureCount < 0 || featureCount > MaxFeatures)
+            throw new InvalidDataException($"Invalid GBDT feature count: {featureCount}.");
         int bestIter = br.ReadInt32();
         double initScore = br.ReadDouble();
         double[] initClassScores = ReadDoubleArray(br);
         double[] importances = ReadDoubleArray(br);
 
         int maskCount = br.ReadInt32();
-        var masks = new List<uint>(maskCount);
+        if (maskCount < 0 || maskCount > MaxMaskCount)
+            throw new InvalidDataException($"Invalid GBDT categorical mask count: {maskCount}.");
+        var masks = new List<uint>(Math.Min(maskCount, 1024));
         for (int i = 0; i < maskCount; i++) masks.Add(br.ReadUInt32());
 
         int treeCount = br.ReadInt32();
-        var trees = new List<BoostedTreeNode[]>(treeCount);
+        if (treeCount < 0 || treeCount > MaxTreeCount)
+            throw new InvalidDataException($"Invalid GBDT tree count: {treeCount}.");
+        var trees = new List<BoostedTreeNode[]>(Math.Min(treeCount, 1024));
         for (int t = 0; t < treeCount; t++)
         {
             int len = br.ReadInt32();
+            if (len < 0 || len > MaxNodesPerTree)
+                throw new InvalidDataException($"Invalid GBDT node count: {len}.");
             var nodes = new BoostedTreeNode[len];
             for (int i = 0; i < len; i++)
             {
@@ -588,6 +687,7 @@ public static partial class GlacierModelSerializer
                     Flags = br.ReadByte()
                 };
             }
+            ValidateBoostedTreeGraph(nodes, featureCount, maskCount);
             trees.Add(nodes);
         }
 

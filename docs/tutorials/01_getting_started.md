@@ -49,14 +49,14 @@ for (int r = 0; r < 2_000; r++)
 var scaler = new StandardScaler();
 using FeatureMatrix scaled = scaler.FitTransform(raw);
 
-var gbdt = new FastGradientBoostedClassifier(numTrees: 30, maxDepth: 3, learningRate: 0.1f);
+var gbdt = new FastGradientBoostedClassifier(nEstimators: 30, maxDepth: 3, learningRate: 0.1);
 gbdt.Fit(scaled, labels);
 
 float[] preds = new float[2_000];
 gbdt.Predict(scaled, preds);
 Console.WriteLine($"Train Accuracy: {Metrics.Accuracy(labels, preds):P2}");
 
-float margin = gbdt.PredictRawMargin(scaled, rowIndex: 0);
+double margin = gbdt.PredictRawMargin(scaled.GetRowSpan(0));
 Console.WriteLine($"Row 0 raw margin: {margin:F4}");
 
 var explainer = new TreeShapExplainer(gbdt);
@@ -87,6 +87,7 @@ Run `dotnet run -c Release`, or try the bundled demo (`dotnet run --project samp
 
 ## Next Steps
 
+- Continue to [Tutorial 02: Glacier.ML v2.0 Deep Dive](02_v2_deep_dive.md) for GOSS/EFB/Oblivious GBDT, `0 B/op` `TreeShapExplainer`, `MlPipeline`, HPO, `GlacierModelSerializer`, and `GpuTarget` rules.
 - Read the [User Manual](../manual.md) for `FastGradientBoostedRegressor`, `MlPipeline<TModel>`, `CrossValidator`, `HyperparameterSearch`, `Hdbscan`, `IsolationForest`, and `GpuTarget` flags.
 - Inspect [Architecture](../architecture.md) for `BinnedFeatureStore`, `GbdtCoreEngine`, `CudaMlBackend`, and `HipMlBackend` (`Glacier.Gpu 2.0.0`).
 - Check [Benchmarks](../benchmarks.md) for `v2.0` AVX-512, RTX 4060 CUDA, and Radeon 890M ROCm/HIP measurements.

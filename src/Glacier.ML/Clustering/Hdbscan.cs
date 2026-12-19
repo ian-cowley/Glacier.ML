@@ -119,10 +119,17 @@ public sealed class Hdbscan : IUnsupervisedEstimator<Hdbscan>
             int batch = Math.Min(n, 2048);
             float[] distSqBlock = new float[batch * n];
             float[] rowDists = new float[n];
+            bool allOk = true;
             for (int start = 0; start < n; start += batch)
             {
                 int qCount = Math.Min(batch, n - start);
-                GpuMlAccelerator.TryComputeKnnDistSq(data, data, distSqBlock, qCount, n, d, start, target);
+                if (!GpuMlAccelerator.TryComputeKnnDistSq(data, data, distSqBlock, qCount, n, d, start, target))
+                {
+                    if (target != GpuTarget.Auto)
+                        throw new InvalidOperationException($"GPU k-NN distance computation failed for explicit target {target}.");
+                    allOk = false;
+                    break;
+                }
                 for (int q = 0; q < qCount; q++)
                 {
                     Array.Copy(distSqBlock, q * n, rowDists, 0, n);
@@ -130,7 +137,7 @@ public sealed class Hdbscan : IUnsupervisedEstimator<Hdbscan>
                     coreDist[start + q] = MathF.Sqrt(Math.Max(0f, rowDists[kCore]));
                 }
             }
-            return;
+            if (allOk) return;
         }
 
         Parallel.For(0, n, i =>
@@ -200,13 +207,36 @@ public sealed class Hdbscan : IUnsupervisedEstimator<Hdbscan>
         var clusterIdMap = new Dictionary<int, int> { [rootNode] = 0 };
         int nextClusterId = 1;
 
-        void Condense(int node, int currentCluster)
+        var pointCluster = new int[n];
+        var pointLambda = new double[n];
+        Array.Fill(pointCluster, 0);
+
+        void AssignLeavesToCluster(int startNode, int cluster, double lam)
         {
-            if (node < n)
+            var leafStack = new Stack<int>();
+            leafStack.Push(startNode);
+            while (leafStack.Count > 0)
             {
-                // Leaf attached to cluster at birth lambda of parent? Find parent's lambda via stack
-                return;
+                int node = leafStack.Pop();
+                if (node < n)
+                {
+                    pointCluster[node] = cluster;
+                    pointLambda[node] = lam;
+                    continue;
+                }
+                int eIdx = node - n;
+                leafStack.Push(rightChild[eIdx]);
+                leafStack.Push(leftChild[eIdx]);
             }
+        }
+
+        var condenseStack = new Stack<(int Node, int Cluster)>();
+        condenseStack.Push((rootNode, 0));
+        while (condenseStack.Count > 0)
+        {
+            var (node, currentCluster) = condenseStack.Pop();
+            if (node < n) continue;
+
             int eIdx = node - n;
             int lc = leftChild[eIdx];
             int rc = rightChild[eIdx];
@@ -225,8 +255,8 @@ public sealed class Hdbscan : IUnsupervisedEstimator<Hdbscan>
                 clusterIdMap[rc] = cR;
                 condensedEntries.Add((currentCluster, cL, lam, lcSize));
                 condensedEntries.Add((currentCluster, cR, lam, rcSize));
-                Condense(lc, cL);
-                Condense(rc, cR);
+                condenseStack.Push((rc, cR));
+                condenseStack.Push((lc, cL));
             }
             else if (!lcBig && !rcBig)
             {
@@ -236,33 +266,14 @@ public sealed class Hdbscan : IUnsupervisedEstimator<Hdbscan>
             else if (lcBig)
             {
                 AssignLeavesToCluster(rc, currentCluster, lam);
-                Condense(lc, currentCluster);
+                condenseStack.Push((lc, currentCluster));
             }
             else
             {
                 AssignLeavesToCluster(lc, currentCluster, lam);
-                Condense(rc, currentCluster);
+                condenseStack.Push((rc, currentCluster));
             }
         }
-
-        var pointCluster = new int[n];
-        var pointLambda = new double[n];
-        Array.Fill(pointCluster, 0);
-
-        void AssignLeavesToCluster(int node, int cluster, double lam)
-        {
-            if (node < n)
-            {
-                pointCluster[node] = cluster;
-                pointLambda[node] = lam;
-                return;
-            }
-            int eIdx = node - n;
-            AssignLeavesToCluster(leftChild[eIdx], cluster, lam);
-            AssignLeavesToCluster(rightChild[eIdx], cluster, lam);
-        }
-
-        Condense(rootNode, 0);
 
         int numClusters = nextClusterId;
         double[] birthLambda = new double[numClusters];
@@ -287,10 +298,16 @@ public sealed class Hdbscan : IUnsupervisedEstimator<Hdbscan>
         bool[] selected = new bool[numClusters];
         double[] subtreeStab = (double[])stability.Clone();
 
-        void UnselectDescendants(int c)
+        void UnselectDescendants(int root)
         {
-            selected[c] = false;
-            foreach (int ch in children[c]) UnselectDescendants(ch);
+            var stack = new Stack<int>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                int cur = stack.Pop();
+                selected[cur] = false;
+                foreach (int ch in children[cur]) stack.Push(ch);
+            }
         }
 
         for (int c = numClusters - 1; c >= 1; c--)

@@ -13,8 +13,8 @@ internal sealed unsafe class HipMlBackend : IMlGpuBackend
     internal static readonly HipMlBackend Instance = new();
 
     private readonly Lock _initLock = new();
-    private bool _initialized;
-    private bool _available;
+    private volatile bool _initialized;
+    private volatile bool _available;
     private string? _initError;
 
     private AmdRdnaEngine? _engine;
@@ -492,18 +492,26 @@ internal sealed unsafe class HipMlBackend : IMlGpuBackend
             nuint bytesA = checked((nuint)((long)n * sizeof(int)));
             nuint bytesCnt = checked((nuint)((long)k * sizeof(int)));
 
-            HipDriver.Check(HipDriver.StreamCreateWithFlags(out _stream, HipDriver.HIP_STREAM_NON_BLOCKING), "hipStreamCreateWithFlags");
-            HipDriver.Check(HipDriver.Malloc(out _dSamples, bytesS), "hipMalloc(samples)");
-            HipDriver.Check(HipDriver.Malloc(out _dCentroids, bytesC), "hipMalloc(centroids)");
-            HipDriver.Check(HipDriver.Malloc(out _dAssignments, bytesA), "hipMalloc(assignments)");
-            HipDriver.Check(HipDriver.Malloc(out _dSums, bytesC), "hipMalloc(sums)");
-            HipDriver.Check(HipDriver.Malloc(out _dCounts, bytesCnt), "hipMalloc(counts)");
-
-            fixed (float* pS = samples)
+            try
             {
-                HipDriver.Check(HipDriver.MemcpyHtoDAsync(_dSamples, (IntPtr)pS, bytesS, _stream), "hipMemcpyHtoDAsync(samples)");
+                HipDriver.Check(HipDriver.StreamCreateWithFlags(out _stream, HipDriver.HIP_STREAM_NON_BLOCKING), "hipStreamCreateWithFlags");
+                HipDriver.Check(HipDriver.Malloc(out _dSamples, bytesS), "hipMalloc(samples)");
+                HipDriver.Check(HipDriver.Malloc(out _dCentroids, bytesC), "hipMalloc(centroids)");
+                HipDriver.Check(HipDriver.Malloc(out _dAssignments, bytesA), "hipMalloc(assignments)");
+                HipDriver.Check(HipDriver.Malloc(out _dSums, bytesC), "hipMalloc(sums)");
+                HipDriver.Check(HipDriver.Malloc(out _dCounts, bytesCnt), "hipMalloc(counts)");
+
+                fixed (float* pS = samples)
+                {
+                    HipDriver.Check(HipDriver.MemcpyHtoDAsync(_dSamples, (IntPtr)pS, bytesS, _stream), "hipMemcpyHtoDAsync(samples)");
+                    HipDriver.Check(HipDriver.StreamSynchronize(_stream), "hipStreamSynchronize");
+                }
             }
-            HipDriver.Check(HipDriver.StreamSynchronize(_stream), "hipStreamSynchronize");
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         public void Assign(ReadOnlySpan<float> centroids, Span<int> assignments)
@@ -537,35 +545,47 @@ internal sealed unsafe class HipMlBackend : IMlGpuBackend
         public void Reduce(ReadOnlySpan<int> assignments, Span<float> centroidSums, Span<int> clusterCounts)
         {
             _backend.EnsureReadyOrThrow();
+            if (assignments.Length < _n)
+                throw new ArgumentException($"Assignments span ({assignments.Length}) is smaller than sample count ({_n}).", nameof(assignments));
+            if (centroidSums.Length < (long)_k * _d)
+                throw new ArgumentException($"Centroid sums span ({centroidSums.Length}) is smaller than {(long)_k * _d}.", nameof(centroidSums));
+            if (clusterCounts.Length < _k)
+                throw new ArgumentException($"Cluster counts span ({clusterCounts.Length}) is smaller than {_k}.", nameof(clusterCounts));
+
+            nuint bytesA = checked((nuint)((long)_n * sizeof(int)));
             nuint bytesC = checked((nuint)((long)_k * _d * sizeof(float)));
             nuint bytesCnt = checked((nuint)((long)_k * sizeof(int)));
 
-            HipDriver.Check(HipDriver.MemsetD8Async(_dSums, 0, bytesC, _stream), "hipMemsetD8Async");
-            HipDriver.Check(HipDriver.MemsetD8Async(_dCounts, 0, bytesCnt, _stream), "hipMemsetD8Async");
-
-            ulong n64 = (ulong)_n;
-            uint k32 = (uint)_k, d32 = (uint)_d;
-            IntPtr dS = _dSamples, dA = _dAssignments, dSums = _dSums, dCnt = _dCounts;
-            IntPtr* kParams = stackalloc IntPtr[7];
-            kParams[0] = (IntPtr)(&dS);
-            kParams[1] = (IntPtr)(&dA);
-            kParams[2] = (IntPtr)(&dSums);
-            kParams[3] = (IntPtr)(&dCnt);
-            kParams[4] = (IntPtr)(&n64);
-            kParams[5] = (IntPtr)(&k32);
-            kParams[6] = (IntPtr)(&d32);
-
-            uint block = 256;
-            uint grid = (uint)Math.Clamp((_n + 255) / 256, 1, Math.Max(1, _backend.MultiprocessorCount * 8));
-            _engine.LaunchKernel(_backend._fnKMeansReduce, grid, 1, 1, block, 1, 1, 0, _stream, new ReadOnlySpan<IntPtr>(kParams, 7));
-
-            fixed (float* pSum = centroidSums)
-            fixed (int* pCnt = clusterCounts)
+            fixed (int* pAssign = assignments)
             {
-                HipDriver.Check(HipDriver.MemcpyDtoHAsync((IntPtr)pSum, _dSums, bytesC, _stream), "hipMemcpyDtoHAsync");
-                HipDriver.Check(HipDriver.MemcpyDtoHAsync((IntPtr)pCnt, _dCounts, bytesCnt, _stream), "hipMemcpyDtoHAsync");
+                HipDriver.Check(HipDriver.MemcpyHtoDAsync(_dAssignments, (IntPtr)pAssign, bytesA, _stream), "hipMemcpyHtoDAsync(assignments)");
+                HipDriver.Check(HipDriver.MemsetD8Async(_dSums, 0, bytesC, _stream), "hipMemsetD8Async");
+                HipDriver.Check(HipDriver.MemsetD8Async(_dCounts, 0, bytesCnt, _stream), "hipMemsetD8Async");
+
+                ulong n64 = (ulong)_n;
+                uint k32 = (uint)_k, d32 = (uint)_d;
+                IntPtr dS = _dSamples, dA = _dAssignments, dSums = _dSums, dCnt = _dCounts;
+                IntPtr* kParams = stackalloc IntPtr[7];
+                kParams[0] = (IntPtr)(&dS);
+                kParams[1] = (IntPtr)(&dA);
+                kParams[2] = (IntPtr)(&dSums);
+                kParams[3] = (IntPtr)(&dCnt);
+                kParams[4] = (IntPtr)(&n64);
+                kParams[5] = (IntPtr)(&k32);
+                kParams[6] = (IntPtr)(&d32);
+
+                uint block = 256;
+                uint grid = (uint)Math.Clamp((_n + 255) / 256, 1, Math.Max(1, _backend.MultiprocessorCount * 8));
+                _engine.LaunchKernel(_backend._fnKMeansReduce, grid, 1, 1, block, 1, 1, 0, _stream, new ReadOnlySpan<IntPtr>(kParams, 7));
+
+                fixed (float* pSum = centroidSums)
+                fixed (int* pCnt = clusterCounts)
+                {
+                    HipDriver.Check(HipDriver.MemcpyDtoHAsync((IntPtr)pSum, _dSums, bytesC, _stream), "hipMemcpyDtoHAsync");
+                    HipDriver.Check(HipDriver.MemcpyDtoHAsync((IntPtr)pCnt, _dCounts, bytesCnt, _stream), "hipMemcpyDtoHAsync");
+                    HipDriver.Check(HipDriver.StreamSynchronize(_stream), "hipStreamSynchronize");
+                }
             }
-            HipDriver.Check(HipDriver.StreamSynchronize(_stream), "hipStreamSynchronize");
         }
 
         public void Dispose()
@@ -600,26 +620,35 @@ internal sealed unsafe class HipMlBackend : IMlGpuBackend
             _nRows = nRows;
             _dBins = new IntPtr[nFeat];
 
-            HipDriver.Check(HipDriver.StreamCreateWithFlags(out _stream, HipDriver.HIP_STREAM_NON_BLOCKING), "hipStreamCreateWithFlags");
-            nuint colBytes = checked((nuint)nRows);
-            for (int f = 0; f < nFeat; f++)
+            try
             {
-                HipDriver.Check(HipDriver.Malloc(out _dBins[f], colBytes), "hipMalloc(bins)");
-                fixed (byte* pB = trBins[f])
+                HipDriver.Check(HipDriver.StreamCreateWithFlags(out _stream, HipDriver.HIP_STREAM_NON_BLOCKING), "hipStreamCreateWithFlags");
+                nuint colBytes = checked((nuint)nRows);
+                for (int f = 0; f < nFeat; f++)
                 {
-                    HipDriver.Check(HipDriver.MemcpyHtoDAsync(_dBins[f], (IntPtr)pB, colBytes, _stream), "hipMemcpyHtoDAsync(bins)");
+                    HipDriver.Check(HipDriver.Malloc(out _dBins[f], colBytes), "hipMalloc(bins)");
+                    fixed (byte* pB = trBins[f])
+                    {
+                        HipDriver.Check(HipDriver.MemcpyHtoDAsync(_dBins[f], (IntPtr)pB, colBytes, _stream), "hipMemcpyHtoDAsync(bins)");
+                        HipDriver.Check(HipDriver.StreamSynchronize(_stream), "hipStreamSynchronize(bins)");
+                    }
                 }
-            }
 
-            nuint fBytes = checked((nuint)(nRows * sizeof(float)));
-            nuint iBytes = checked((nuint)(nRows * sizeof(int)));
-            HipDriver.Check(HipDriver.Malloc(out _dGrad, fBytes), "hipMalloc(grad)");
-            HipDriver.Check(HipDriver.Malloc(out _dHess, fBytes), "hipMalloc(hess)");
-            HipDriver.Check(HipDriver.Malloc(out _dOrder, iBytes), "hipMalloc(order)");
-            HipDriver.Check(HipDriver.Malloc(out _dOutG, 256 * sizeof(float)), "hipMalloc(outG)");
-            HipDriver.Check(HipDriver.Malloc(out _dOutH, 256 * sizeof(float)), "hipMalloc(outH)");
-            HipDriver.Check(HipDriver.Malloc(out _dOutC, 256 * sizeof(int)), "hipMalloc(outC)");
-            HipDriver.Check(HipDriver.StreamSynchronize(_stream), "hipStreamSynchronize");
+                nuint fBytes = checked((nuint)(nRows * sizeof(float)));
+                nuint iBytes = checked((nuint)(nRows * sizeof(int)));
+                HipDriver.Check(HipDriver.Malloc(out _dGrad, fBytes), "hipMalloc(grad)");
+                HipDriver.Check(HipDriver.Malloc(out _dHess, fBytes), "hipMalloc(hess)");
+                HipDriver.Check(HipDriver.Malloc(out _dOrder, iBytes), "hipMalloc(order)");
+                HipDriver.Check(HipDriver.Malloc(out _dOutG, 256 * sizeof(float)), "hipMalloc(outG)");
+                HipDriver.Check(HipDriver.Malloc(out _dOutH, 256 * sizeof(float)), "hipMalloc(outH)");
+                HipDriver.Check(HipDriver.Malloc(out _dOutC, 256 * sizeof(int)), "hipMalloc(outC)");
+                HipDriver.Check(HipDriver.StreamSynchronize(_stream), "hipStreamSynchronize");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         public void UploadIterationState(ReadOnlySpan<float> grad, ReadOnlySpan<float> hess, ReadOnlySpan<int> sampleOrder)
