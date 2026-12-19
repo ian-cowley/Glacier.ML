@@ -287,11 +287,23 @@ public static unsafe class HistogramKernels
         Span<double> outBinH,
         Span<int> outBinC)
     {
+        if (outBinG.Length < 256 || outBinH.Length < 256 || outBinC.Length < 256)
+            throw new ArgumentException("Histogram output buffers must have at least 256 elements.");
+
         outBinG.Clear();
         outBinH.Clear();
         outBinC.Clear();
 
         if (count <= 0) return;
+        if (offset < 0 || (long)offset + count > sampleOrder.Length)
+            throw new ArgumentOutOfRangeException(nameof(offset), $"Slice [{offset}..+{count}) exceeds sampleOrder length ({sampleOrder.Length}).");
+
+        int rowLimit = Math.Min(colBins.Length, Math.Min(grad.Length, hess.Length));
+        for (int k = 0; k < count; k++)
+        {
+            if ((uint)sampleOrder[offset + k] >= (uint)rowLimit)
+                throw new ArgumentOutOfRangeException(nameof(sampleOrder), $"Sample index {sampleOrder[offset + k]} is outside [0, {rowLimit}).");
+        }
 
         fixed (byte* pBins = colBins)
         fixed (double* pG = grad)

@@ -49,14 +49,14 @@ for (int r = 0; r < 2_000; r++)
 var scaler = new StandardScaler();
 using FeatureMatrix scaled = scaler.FitTransform(raw);
 
-var gbdt = new FastGradientBoostedClassifier(numTrees: 30, maxDepth: 3, learningRate: 0.1f);
+var gbdt = new FastGradientBoostedClassifier(nEstimators: 30, maxDepth: 3, learningRate: 0.1);
 gbdt.Fit(scaled, labels);
 
 float[] preds = new float[2_000];
 gbdt.Predict(scaled, preds);
 Console.WriteLine($"Train Accuracy: {Metrics.Accuracy(labels, preds):P2}");
 
-float margin = gbdt.PredictRawMargin(scaled, rowIndex: 0);
+double margin = gbdt.PredictRawMargin(scaled.GetRowSpan(0));
 Console.WriteLine($"Row 0 raw margin: {margin:F4}");
 
 var explainer = new TreeShapExplainer(gbdt);

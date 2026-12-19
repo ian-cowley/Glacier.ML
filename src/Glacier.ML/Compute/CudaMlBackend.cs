@@ -15,8 +15,8 @@ internal sealed unsafe class CudaMlBackend : IMlGpuBackend
     internal static readonly CudaMlBackend Instance = new();
 
     private readonly Lock _initLock = new();
-    private bool _initialized;
-    private bool _available;
+    private volatile bool _initialized;
+    private volatile bool _available;
     private string? _initError;
 
     private IntPtr _ctx;
@@ -525,18 +525,26 @@ internal sealed unsafe class CudaMlBackend : IMlGpuBackend
             nuint bytesA = checked((nuint)((long)n * sizeof(int)));
             nuint bytesCnt = checked((nuint)((long)k * sizeof(int)));
 
-            Check(CuDriver.StreamCreate(out _stream, CuDriver.CU_STREAM_NON_BLOCKING), "cuStreamCreate");
-            Check(CuDriver.MemAlloc(out _dSamples, bytesS), "cuMemAlloc(samples)");
-            Check(CuDriver.MemAlloc(out _dCentroids, bytesC), "cuMemAlloc(centroids)");
-            Check(CuDriver.MemAlloc(out _dAssignments, bytesA), "cuMemAlloc(assignments)");
-            Check(CuDriver.MemAlloc(out _dSums, bytesC), "cuMemAlloc(sums)");
-            Check(CuDriver.MemAlloc(out _dCounts, bytesCnt), "cuMemAlloc(counts)");
-
-            fixed (float* pS = samples)
+            try
             {
-                Check(CuDriver.MemcpyHtoDAsync(_dSamples, (IntPtr)pS, bytesS, _stream), "cuMemcpyHtoDAsync(samples)");
+                Check(CuDriver.StreamCreate(out _stream, CuDriver.CU_STREAM_NON_BLOCKING), "cuStreamCreate");
+                Check(CuDriver.MemAlloc(out _dSamples, bytesS), "cuMemAlloc(samples)");
+                Check(CuDriver.MemAlloc(out _dCentroids, bytesC), "cuMemAlloc(centroids)");
+                Check(CuDriver.MemAlloc(out _dAssignments, bytesA), "cuMemAlloc(assignments)");
+                Check(CuDriver.MemAlloc(out _dSums, bytesC), "cuMemAlloc(sums)");
+                Check(CuDriver.MemAlloc(out _dCounts, bytesCnt), "cuMemAlloc(counts)");
+
+                fixed (float* pS = samples)
+                {
+                    Check(CuDriver.MemcpyHtoDAsync(_dSamples, (IntPtr)pS, bytesS, _stream), "cuMemcpyHtoDAsync(samples)");
+                    Check(CuDriver.StreamSynchronize(_stream), "cuStreamSynchronize");
+                }
             }
-            Check(CuDriver.StreamSynchronize(_stream), "cuStreamSynchronize");
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         public void Assign(ReadOnlySpan<float> centroids, Span<int> assignments)
@@ -570,35 +578,47 @@ internal sealed unsafe class CudaMlBackend : IMlGpuBackend
         public void Reduce(ReadOnlySpan<int> assignments, Span<float> centroidSums, Span<int> clusterCounts)
         {
             _backend.EnsureReadyOrThrow();
+            if (assignments.Length < _n)
+                throw new ArgumentException($"Assignments span ({assignments.Length}) is smaller than sample count ({_n}).", nameof(assignments));
+            if (centroidSums.Length < (long)_k * _d)
+                throw new ArgumentException($"Centroid sums span ({centroidSums.Length}) is smaller than {(long)_k * _d}.", nameof(centroidSums));
+            if (clusterCounts.Length < _k)
+                throw new ArgumentException($"Cluster counts span ({clusterCounts.Length}) is smaller than {_k}.", nameof(clusterCounts));
+
+            nuint bytesA = checked((nuint)((long)_n * sizeof(int)));
             nuint bytesC = checked((nuint)((long)_k * _d * sizeof(float)));
             nuint bytesCnt = checked((nuint)((long)_k * sizeof(int)));
 
-            Check(CuDriver.MemsetD8Async(_dSums, 0, bytesC, _stream), "cuMemsetD8Async");
-            Check(CuDriver.MemsetD8Async(_dCounts, 0, bytesCnt, _stream), "cuMemsetD8Async");
-
-            ulong n64 = (ulong)_n;
-            uint k32 = (uint)_k, d32 = (uint)_d;
-            IntPtr dS = _dSamples, dA = _dAssignments, dSums = _dSums, dCnt = _dCounts;
-            void** pParams = stackalloc void*[7];
-            pParams[0] = &dS;
-            pParams[1] = &dA;
-            pParams[2] = &dSums;
-            pParams[3] = &dCnt;
-            pParams[4] = &n64;
-            pParams[5] = &k32;
-            pParams[6] = &d32;
-
-            uint block = 256;
-            uint grid = (uint)Math.Clamp((_n + 255) / 256, 1, Math.Max(1, _backend._smCount * 8));
-            Check(CuDriver.LaunchKernel(_backend._fnKMeansReduce, grid, 1, 1, block, 1, 1, 0, _stream, (IntPtr)pParams, IntPtr.Zero), "cuLaunchKernel(kmeans_reduce_fp32)");
-
-            fixed (float* pSum = centroidSums)
-            fixed (int* pCnt = clusterCounts)
+            fixed (int* pAssign = assignments)
             {
-                Check(CuDriver.MemcpyDtoHAsync((IntPtr)pSum, _dSums, bytesC, _stream), "cuMemcpyDtoHAsync");
-                Check(CuDriver.MemcpyDtoHAsync((IntPtr)pCnt, _dCounts, bytesCnt, _stream), "cuMemcpyDtoHAsync");
+                Check(CuDriver.MemcpyHtoDAsync(_dAssignments, (IntPtr)pAssign, bytesA, _stream), "cuMemcpyHtoDAsync(assignments)");
+                Check(CuDriver.MemsetD8Async(_dSums, 0, bytesC, _stream), "cuMemsetD8Async");
+                Check(CuDriver.MemsetD8Async(_dCounts, 0, bytesCnt, _stream), "cuMemsetD8Async");
+
+                ulong n64 = (ulong)_n;
+                uint k32 = (uint)_k, d32 = (uint)_d;
+                IntPtr dS = _dSamples, dA = _dAssignments, dSums = _dSums, dCnt = _dCounts;
+                void** pParams = stackalloc void*[7];
+                pParams[0] = &dS;
+                pParams[1] = &dA;
+                pParams[2] = &dSums;
+                pParams[3] = &dCnt;
+                pParams[4] = &n64;
+                pParams[5] = &k32;
+                pParams[6] = &d32;
+
+                uint block = 256;
+                uint grid = (uint)Math.Clamp((_n + 255) / 256, 1, Math.Max(1, _backend._smCount * 8));
+                Check(CuDriver.LaunchKernel(_backend._fnKMeansReduce, grid, 1, 1, block, 1, 1, 0, _stream, (IntPtr)pParams, IntPtr.Zero), "cuLaunchKernel(kmeans_reduce_fp32)");
+
+                fixed (float* pSum = centroidSums)
+                fixed (int* pCnt = clusterCounts)
+                {
+                    Check(CuDriver.MemcpyDtoHAsync((IntPtr)pSum, _dSums, bytesC, _stream), "cuMemcpyDtoHAsync");
+                    Check(CuDriver.MemcpyDtoHAsync((IntPtr)pCnt, _dCounts, bytesCnt, _stream), "cuMemcpyDtoHAsync");
+                    Check(CuDriver.StreamSynchronize(_stream), "cuStreamSynchronize");
+                }
             }
-            Check(CuDriver.StreamSynchronize(_stream), "cuStreamSynchronize");
         }
 
         public void Dispose()
@@ -633,26 +653,35 @@ internal sealed unsafe class CudaMlBackend : IMlGpuBackend
             _nFeat = nFeat;
             _dBins = new IntPtr[nFeat];
 
-            Check(CuDriver.StreamCreate(out _stream, CuDriver.CU_STREAM_NON_BLOCKING), "cuStreamCreate");
-            nuint colBytes = checked((nuint)nRows);
-            for (int f = 0; f < nFeat; f++)
+            try
             {
-                Check(CuDriver.MemAlloc(out _dBins[f], colBytes), "cuMemAlloc(bins)");
-                fixed (byte* pB = trBins[f])
+                Check(CuDriver.StreamCreate(out _stream, CuDriver.CU_STREAM_NON_BLOCKING), "cuStreamCreate");
+                nuint colBytes = checked((nuint)nRows);
+                for (int f = 0; f < nFeat; f++)
                 {
-                    Check(CuDriver.MemcpyHtoDAsync(_dBins[f], (IntPtr)pB, colBytes, _stream), "cuMemcpyHtoDAsync(bins)");
+                    Check(CuDriver.MemAlloc(out _dBins[f], colBytes), "cuMemAlloc(bins)");
+                    fixed (byte* pB = trBins[f])
+                    {
+                        Check(CuDriver.MemcpyHtoDAsync(_dBins[f], (IntPtr)pB, colBytes, _stream), "cuMemcpyHtoDAsync(bins)");
+                        Check(CuDriver.StreamSynchronize(_stream), "cuStreamSynchronize(bins)");
+                    }
                 }
-            }
 
-            nuint fBytes = checked((nuint)(nRows * sizeof(float)));
-            nuint iBytes = checked((nuint)(nRows * sizeof(int)));
-            Check(CuDriver.MemAlloc(out _dGrad, fBytes), "cuMemAlloc(grad)");
-            Check(CuDriver.MemAlloc(out _dHess, fBytes), "cuMemAlloc(hess)");
-            Check(CuDriver.MemAlloc(out _dOrder, iBytes), "cuMemAlloc(order)");
-            Check(CuDriver.MemAlloc(out _dOutG, 256 * sizeof(float)), "cuMemAlloc(outG)");
-            Check(CuDriver.MemAlloc(out _dOutH, 256 * sizeof(float)), "cuMemAlloc(outH)");
-            Check(CuDriver.MemAlloc(out _dOutC, 256 * sizeof(int)), "cuMemAlloc(outC)");
-            Check(CuDriver.StreamSynchronize(_stream), "cuStreamSynchronize");
+                nuint fBytes = checked((nuint)(nRows * sizeof(float)));
+                nuint iBytes = checked((nuint)(nRows * sizeof(int)));
+                Check(CuDriver.MemAlloc(out _dGrad, fBytes), "cuMemAlloc(grad)");
+                Check(CuDriver.MemAlloc(out _dHess, fBytes), "cuMemAlloc(hess)");
+                Check(CuDriver.MemAlloc(out _dOrder, iBytes), "cuMemAlloc(order)");
+                Check(CuDriver.MemAlloc(out _dOutG, 256 * sizeof(float)), "cuMemAlloc(outG)");
+                Check(CuDriver.MemAlloc(out _dOutH, 256 * sizeof(float)), "cuMemAlloc(outH)");
+                Check(CuDriver.MemAlloc(out _dOutC, 256 * sizeof(int)), "cuMemAlloc(outC)");
+                Check(CuDriver.StreamSynchronize(_stream), "cuStreamSynchronize");
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
         }
 
         public void UploadIterationState(ReadOnlySpan<float> grad, ReadOnlySpan<float> hess, ReadOnlySpan<int> sampleOrder)

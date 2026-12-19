@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Glacier.ML.Core;
 
@@ -19,9 +20,9 @@ public sealed unsafe class FeatureMatrix : IDisposable
     private readonly int _rows;
     private readonly int _cols;
     private readonly string[]? _featureNames;
-    private bool _disposed;
+    private int _disposed;
 
-    public bool IsDisposed => _disposed;
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     public int Rows => _rows;
     public int Columns => _cols;
     public string[]? FeatureNames => _featureNames;
@@ -35,6 +36,7 @@ public sealed unsafe class FeatureMatrix : IDisposable
     {
         get
         {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
             int total = checked(_rows * _cols);
             return _data != null
                 ? _data.AsMemory(0, total)
@@ -46,6 +48,7 @@ public sealed unsafe class FeatureMatrix : IDisposable
     {
         get
         {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
             int total = checked(_rows * _cols);
             if (_nativeData != null)
                 return new ReadOnlySpan<float>(_nativeData, total);
@@ -231,6 +234,7 @@ public sealed unsafe class FeatureMatrix : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe ReadOnlySpan<float> GetRow(int rowIndex)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if ((uint)rowIndex >= (uint)_rows)
             throw new ArgumentOutOfRangeException(nameof(rowIndex));
 
@@ -252,6 +256,7 @@ public sealed unsafe class FeatureMatrix : IDisposable
 
     public unsafe void CopyRowTo(int rowIndex, Span<float> destination)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if ((uint)rowIndex >= (uint)_rows)
             throw new ArgumentOutOfRangeException(nameof(rowIndex));
         if (destination.Length < _cols)
@@ -277,6 +282,7 @@ public sealed unsafe class FeatureMatrix : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe Span<float> GetRowSpan(int rowIndex)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if ((uint)rowIndex >= (uint)_rows)
             throw new ArgumentOutOfRangeException(nameof(rowIndex));
 
@@ -297,6 +303,12 @@ public sealed unsafe class FeatureMatrix : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe float GetValue(int row, int col)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if ((uint)row >= (uint)_rows)
+            throw new ArgumentOutOfRangeException(nameof(row));
+        if ((uint)col >= (uint)_cols)
+            throw new ArgumentOutOfRangeException(nameof(col));
+
         if (_columnarMemories != null)
         {
             return _columnarMemories[col].Span[row];
@@ -314,6 +326,12 @@ public sealed unsafe class FeatureMatrix : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public unsafe void SetValue(int row, int col, float value)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        if ((uint)row >= (uint)_rows)
+            throw new ArgumentOutOfRangeException(nameof(row));
+        if ((uint)col >= (uint)_cols)
+            throw new ArgumentOutOfRangeException(nameof(col));
+
         if (_writableColumnarMemories != null)
         {
             _data = null;
@@ -338,6 +356,7 @@ public sealed unsafe class FeatureMatrix : IDisposable
     /// </summary>
     public unsafe void CopyColumn(int colIndex, Span<float> destination)
     {
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
         if ((uint)colIndex >= (uint)_cols)
             throw new ArgumentOutOfRangeException(nameof(colIndex));
         if (destination.Length < _rows)
@@ -404,9 +423,8 @@ public sealed unsafe class FeatureMatrix : IDisposable
 
     public unsafe void Dispose()
     {
-        if (!_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _disposed = true;
             if (_ownsNative && _nativeData != null)
             {
                 NativeMemory.AlignedFree(_nativeData);

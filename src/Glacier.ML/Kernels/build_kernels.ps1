@@ -1,3 +1,6 @@
+param(
+    [string]$RocmHost = $env:GLACIER_ROCM_HOST
+)
 $ErrorActionPreference = "Stop"
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -31,14 +34,17 @@ Write-Host "Compiling PTX via $nvcc (cl=$cl)..."
 & $nvcc @nvccArgs
 if ($LASTEXITCODE -ne 0) { throw "nvcc PTX compile failed with exit $LASTEXITCODE" }
 
-Write-Host "Compiling COv5 HSACO via EVO-X1 hipcc..."
+if ([string]::IsNullOrWhiteSpace($RocmHost)) {
+    throw "Set -RocmHost or `$env:GLACIER_ROCM_HOST (e.g. 'user@rocm-host') to compile AMD COv5 HSACO kernels."
+}
+Write-Host "Compiling COv5 HSACO via $RocmHost hipcc..."
 $remoteDir = "/tmp/glacier_ml_kernels_build"
-ssh -o BatchMode=yes ian@192.168.1.200 "mkdir -p $remoteDir"
-scp -q "$scriptDir\hip_compat.cuh" "$cuSrc" "ian@192.168.1.200:$remoteDir/"
-ssh -o BatchMode=yes ian@192.168.1.200 "/usr/bin/hipcc --genco -O3 -mcode-object-version=5 -D__HIP_PLATFORM_AMD__ -x hip --offload-arch=gfx1100 --offload-arch=gfx1150 --offload-arch=gfx1200 --offload-arch=gfx1201 --offload-arch=gfx90a --offload-arch=gfx942 --offload-arch=gfx950 $remoteDir/glacier_ml_kernels.cu -o $remoteDir/glacier_ml_kernels.hsaco"
+ssh -o BatchMode=yes $RocmHost "mkdir -p $remoteDir"
+scp -q "$scriptDir\hip_compat.cuh" "$cuSrc" "${RocmHost}:$remoteDir/"
+ssh -o BatchMode=yes $RocmHost "/usr/bin/hipcc --genco -O3 -mcode-object-version=5 -D__HIP_PLATFORM_AMD__ -x hip --offload-arch=gfx1035 --offload-arch=gfx1100 --offload-arch=gfx1150 --offload-arch=gfx1200 --offload-arch=gfx1201 --offload-arch=gfx90a --offload-arch=gfx942 --offload-arch=gfx950 $remoteDir/glacier_ml_kernels.cu -o $remoteDir/glacier_ml_kernels.hsaco"
 if ($LASTEXITCODE -ne 0) { throw "hipcc HSACO compile failed with exit $LASTEXITCODE" }
 
-scp -q "ian@192.168.1.200:$remoteDir/glacier_ml_kernels.hsaco" $hsacoOut
-ssh -o BatchMode=yes ian@192.168.1.200 "rm -rf $remoteDir"
+scp -q "${RocmHost}:$remoteDir/glacier_ml_kernels.hsaco" $hsacoOut
+ssh -o BatchMode=yes $RocmHost "rm -rf $remoteDir"
 
 Get-Item $ptxOut, $hsacoOut | Select-Object Name, Length
