@@ -6,7 +6,8 @@ namespace Glacier.ML.Core;
 public enum GpuTarget
 {
     /// <summary>
-    /// Automatically selects NVIDIA CUDA or AMD ROCm/HIP when supported and above crossover thresholds, otherwise SIMD CPU.
+    /// Automatically selects the available GPU backend (Apple Metal on macOS; NVIDIA CUDA or AMD ROCm/HIP elsewhere)
+    /// when supported and above crossover thresholds, otherwise SIMD CPU.
     /// </summary>
     Auto = 0,
 
@@ -28,5 +29,11 @@ public enum GpuTarget
     /// <summary>
     /// Forces CPU-only execution with AVX-512 / AVX2 / NEON SIMD vectorization.
     /// </summary>
-    Cpu = 4
+    Cpu = 4,
+
+    /// <summary>
+    /// Requires bare-metal Apple Silicon Metal 3/4 acceleration via <c>Glacier.Gpu.Drivers.MetalDriver</c>.
+    /// Fails loudly with an exception if Metal is unavailable or errors; never falls back silently to CPU.
+    /// </summary>
+    Metal = 5
 }

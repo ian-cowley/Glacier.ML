@@ -49,7 +49,7 @@ public sealed class FastLinearRegression : IPredictor, IEstimator<FastLinearRegr
 
     private void ValidateTarget()
     {
-        if (_target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+        if (_target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
             throw new NotSupportedException($"GpuTarget.{_target} is not supported by FastLinearRegression (uses CPU SIMD + double-precision normal equations). Use Auto or Cpu.");
     }
 

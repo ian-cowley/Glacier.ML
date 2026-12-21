@@ -585,7 +585,7 @@ public sealed class TreeShapExplainer
         if (rows == 0) return;
 
         bool canGpuKernel = _numClasses == 1 && !_hasCategoricalSplits && _maxUniquePathLen <= 32 && _leafValues.Length > 0 && !features.IsColumnar;
-        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
         {
             if (_numClasses > 1 || _hasCategoricalSplits || _maxUniquePathLen > 32)
             {

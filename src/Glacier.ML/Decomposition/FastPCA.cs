@@ -46,7 +46,7 @@ public sealed class FastPCA : IUnsupervisedEstimator<FastPCA>
 
     private void ValidateTarget()
     {
-        if (_target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+        if (_target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
             throw new NotSupportedException($"GpuTarget.{_target} is not supported by FastPCA (uses CPU SIMD + double-precision Jacobi). Use Auto or Cpu.");
     }
 

@@ -70,7 +70,7 @@ public sealed class KMeans : IUnsupervisedEstimator<KMeans>
 
         if (features.IsColumnar)
         {
-            if (_target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+            if (_target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
             {
                 FitColumnarViaGpuStaging(features);
                 return;
@@ -434,7 +434,7 @@ public sealed class KMeans : IUnsupervisedEstimator<KMeans>
 
         if (features.IsColumnar)
         {
-            if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+            if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
             {
                 int total = checked(rows * cols);
                 float[] staged = ArrayPool<float>.Shared.Rent(total);

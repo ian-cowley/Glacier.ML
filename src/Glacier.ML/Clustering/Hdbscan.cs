@@ -113,7 +113,7 @@ public sealed class Hdbscan : IUnsupervisedEstimator<Hdbscan>
             return;
         }
 
-        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu ||
+        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu ||
             (target == GpuTarget.Auto && (long)n * n * d >= 8_000_000 && n <= 16384 && GpuMlAccelerator.IsGpuAvailable))
         {
             int batch = Math.Min(n, 2048);
