@@ -21,7 +21,9 @@ public static unsafe class GpuMlAccelerator
 {
     private const int RingBufferAutoThreshold = 65536;
     private const int HipVectorAutoThreshold = 262144;
+    private const int MetalVectorAutoThreshold = 65536;
     private const int CudaKMeansAutoRowThreshold = 512;
+    private const int MetalKMeansAutoRowThreshold = 512;
     private const int HipKMeansAutoWorkThreshold = 250_000;
 
     private static readonly Lock s_ringInitLock = new();
@@ -45,12 +47,14 @@ public static unsafe class GpuMlAccelerator
 
     internal static IntPtr ContextHandle => CudaMlBackend.Instance.ContextHandle;
 
-    public static bool IsNvidiaAvailable => CudaMlBackend.Instance.IsAvailable;
-    public static bool IsAmdAvailable => HipMlBackend.Instance.IsAvailable;
+    public static bool IsNvidiaAvailable => !OperatingSystem.IsMacOS() && CudaMlBackend.Instance.IsAvailable;
+    public static bool IsAmdAvailable => !OperatingSystem.IsMacOS() && HipMlBackend.Instance.IsAvailable;
+    public static bool IsMetalAvailable => OperatingSystem.IsMacOS() && MetalMlBackend.Instance.IsAvailable;
     public static bool IsDualGpuAvailable => IsNvidiaAvailable && IsAmdAvailable;
-    public static bool IsGpuAvailable => IsNvidiaAvailable || IsAmdAvailable;
-    public static string NvidiaDeviceName => CudaMlBackend.Instance.DeviceName;
-    public static string AmdDeviceName => HipMlBackend.Instance.DeviceName;
+    public static bool IsGpuAvailable => IsNvidiaAvailable || IsAmdAvailable || IsMetalAvailable;
+    public static string NvidiaDeviceName => !OperatingSystem.IsMacOS() ? CudaMlBackend.Instance.DeviceName : "Unavailable";
+    public static string AmdDeviceName => !OperatingSystem.IsMacOS() ? HipMlBackend.Instance.DeviceName : "Unavailable";
+    public static string MetalDeviceName => OperatingSystem.IsMacOS() ? MetalMlBackend.Instance.DeviceName : "Unavailable";
 
     #region Backend Resolution & Session Factories
 
@@ -69,6 +73,10 @@ public static unsafe class GpuMlAccelerator
                 HipMlBackend.Instance.EnsureReadyOrThrow();
                 return HipMlBackend.Instance;
 
+            case GpuTarget.Metal:
+                MetalMlBackend.Instance.EnsureReadyOrThrow();
+                return MetalMlBackend.Instance;
+
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                 {
@@ -78,6 +86,12 @@ public static unsafe class GpuMlAccelerator
                 return CudaMlBackend.Instance;
 
             case GpuTarget.Auto:
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (autoWorkScale >= MetalKMeansAutoRowThreshold && IsMetalAvailable)
+                        return MetalMlBackend.Instance;
+                    return null;
+                }
                 if (autoWorkScale >= CudaKMeansAutoRowThreshold && IsNvidiaAvailable)
                     return CudaMlBackend.Instance;
                 if (autoWorkScale >= HipKMeansAutoWorkThreshold && IsAmdAvailable)
@@ -104,6 +118,9 @@ public static unsafe class GpuMlAccelerator
             case GpuTarget.Amd:
                 return HipMlBackend.Instance.CreateKMeansSession(samples, n, k, d);
 
+            case GpuTarget.Metal:
+                return MetalMlBackend.Instance.CreateKMeansSession(samples, n, k, d);
+
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                 {
@@ -113,6 +130,15 @@ public static unsafe class GpuMlAccelerator
                 return new DualGpuKMeansSession(samples, n, k, d);
 
             case GpuTarget.Auto:
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (n >= MetalKMeansAutoRowThreshold && IsMetalAvailable)
+                    {
+                        try { return MetalMlBackend.Instance.CreateKMeansSession(samples, n, k, d); }
+                        catch { /* Auto permits CPU fallback if runtime driver fails */ }
+                    }
+                    return null;
+                }
                 if (n >= CudaKMeansAutoRowThreshold && IsNvidiaAvailable)
                 {
                     try { return CudaMlBackend.Instance.CreateKMeansSession(samples, n, k, d); }
@@ -142,6 +168,8 @@ public static unsafe class GpuMlAccelerator
                 return CudaMlBackend.Instance.CreateGbdtSession(trBins, nRows, nFeat);
             case GpuTarget.Amd:
                 return HipMlBackend.Instance.CreateGbdtSession(trBins, nRows, nFeat);
+            case GpuTarget.Metal:
+                return MetalMlBackend.Instance.CreateGbdtSession(trBins, nRows, nFeat);
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                 {
@@ -150,6 +178,15 @@ public static unsafe class GpuMlAccelerator
                 }
                 return CudaMlBackend.Instance.CreateGbdtSession(trBins, nRows, nFeat);
             case GpuTarget.Auto:
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (nRows >= 100_000 && IsMetalAvailable)
+                    {
+                        try { return MetalMlBackend.Instance.CreateGbdtSession(trBins, nRows, nFeat); }
+                        catch { }
+                    }
+                    return null;
+                }
                 // Only offload GBDT histograms in Auto mode for large tables where GPU shared atomics beat Zen 5 AVX-512
                 if (nRows >= 100_000 && IsNvidiaAvailable)
                 {
@@ -188,7 +225,7 @@ public static unsafe class GpuMlAccelerator
     {
         if (n <= 0 || k <= 0 || d <= 0)
         {
-            if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+            if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
             {
                 _ = TryResolveBackend(target);
             }
@@ -215,6 +252,10 @@ public static unsafe class GpuMlAccelerator
                 HipMlBackend.Instance.KMeansAssign(samples, centroids, assignments, n, k, d);
                 return true;
 
+            case GpuTarget.Metal:
+                MetalMlBackend.Instance.KMeansAssign(samples, centroids, assignments, n, k, d);
+                return true;
+
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                 {
@@ -225,6 +266,22 @@ public static unsafe class GpuMlAccelerator
                 return true;
 
             case GpuTarget.Auto:
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (n >= MetalKMeansAutoRowThreshold && IsMetalAvailable)
+                    {
+                        try
+                        {
+                            MetalMlBackend.Instance.KMeansAssign(samples, centroids, assignments, n, k, d);
+                            return true;
+                        }
+                        catch
+                        {
+                            // Auto allows safe fallback
+                        }
+                    }
+                    return false;
+                }
                 if (n >= CudaKMeansAutoRowThreshold && IsNvidiaAvailable)
                 {
                     try
@@ -348,6 +405,10 @@ public static unsafe class GpuMlAccelerator
                 HipMlBackend.Instance.ComputeTreeShapLeaf(samples, nRows, nCols, nLeaves, leafCondStart, leafCondLen, leafValues, condFeat, condMin, condMax, condAllowNan, condQ, shapWeights, outShap);
                 return true;
 
+            case GpuTarget.Metal:
+                MetalMlBackend.Instance.ComputeTreeShapLeaf(samples, nRows, nCols, nLeaves, leafCondStart, leafCondLen, leafValues, condFeat, condMin, condMax, condAllowNan, condQ, shapWeights, outShap);
+                return true;
+
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                     throw new PlatformNotSupportedException($"GpuTarget.DualGpu requires both NVIDIA CUDA and AMD HIP.");
@@ -356,6 +417,19 @@ public static unsafe class GpuMlAccelerator
 
             case GpuTarget.Auto:
                 long work = (long)nRows * nLeaves;
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (work >= 100_000 && IsMetalAvailable)
+                    {
+                        try
+                        {
+                            MetalMlBackend.Instance.ComputeTreeShapLeaf(samples, nRows, nCols, nLeaves, leafCondStart, leafCondLen, leafValues, condFeat, condMin, condMax, condAllowNan, condQ, shapWeights, outShap);
+                            return true;
+                        }
+                        catch { }
+                    }
+                    return false;
+                }
                 if (work >= 100_000 && IsNvidiaAvailable)
                 {
                     try
@@ -477,6 +551,9 @@ public static unsafe class GpuMlAccelerator
             case GpuTarget.Amd:
                 HipMlBackend.Instance.ComputeKnnDistSq(queries, corpus, outDistSq, nQueries, nCorpus, d, queryOffset);
                 return true;
+            case GpuTarget.Metal:
+                MetalMlBackend.Instance.ComputeKnnDistSq(queries, corpus, outDistSq, nQueries, nCorpus, d, queryOffset);
+                return true;
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                     throw new PlatformNotSupportedException("GpuTarget.DualGpu requires both NVIDIA CUDA and AMD HIP.");
@@ -484,6 +561,15 @@ public static unsafe class GpuMlAccelerator
                 return true;
             case GpuTarget.Auto:
                 long ops = (long)nQueries * nCorpus * d;
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (ops >= 2_000_000 && IsMetalAvailable)
+                    {
+                        try { MetalMlBackend.Instance.ComputeKnnDistSq(queries, corpus, outDistSq, nQueries, nCorpus, d, queryOffset); return true; }
+                        catch { }
+                    }
+                    return false;
+                }
                 if (ops >= 2_000_000 && IsNvidiaAvailable)
                 {
                     try { CudaMlBackend.Instance.ComputeKnnDistSq(queries, corpus, outDistSq, nQueries, nCorpus, d, queryOffset); return true; }
@@ -511,7 +597,7 @@ public static unsafe class GpuMlAccelerator
     public static void ComputeGramMatrix(FeatureMatrix x, Span<float> gram, GpuTarget target = GpuTarget.Auto)
     {
         ArgumentNullException.ThrowIfNull(x);
-        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
             throw new NotSupportedException($"GpuTarget.{target} is not supported by ComputeGramMatrix (CPU SIMD only). Use Auto or Cpu.");
 
         int n = x.Rows;
@@ -595,7 +681,7 @@ public static unsafe class GpuMlAccelerator
         GpuTarget target = GpuTarget.Auto)
     {
         ArgumentNullException.ThrowIfNull(x);
-        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.DualGpu)
+        if (target is GpuTarget.Nvidia or GpuTarget.Amd or GpuTarget.Metal or GpuTarget.DualGpu)
             throw new NotSupportedException($"GpuTarget.{target} is not supported by ProjectFeatures (CPU SIMD only). Use Auto or Cpu.");
         if (k <= 0)
             throw new ArgumentOutOfRangeException(nameof(k), "Projection component count k must be positive.");
@@ -849,6 +935,10 @@ public static unsafe class GpuMlAccelerator
                 HipMlBackend.Instance.VectorAdd(a, b, destination);
                 return;
 
+            case GpuTarget.Metal:
+                MetalMlBackend.Instance.VectorAdd(a, b, destination);
+                return;
+
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                     throw new PlatformNotSupportedException($"GpuTarget.DualGpu requires both NVIDIA CUDA and AMD HIP.");
@@ -857,6 +947,16 @@ public static unsafe class GpuMlAccelerator
 
             case GpuTarget.Auto:
                 if (count == 0) return;
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (count >= MetalVectorAutoThreshold && IsMetalAvailable)
+                    {
+                        try { MetalMlBackend.Instance.VectorAdd(a, b, destination); return; }
+                        catch { }
+                    }
+                    VectorAddSimd(a, b, destination);
+                    return;
+                }
                 if (count >= RingBufferAutoThreshold && IsNvidiaAvailable &&
                     TryExecuteRingBufferVectorOp(TaskOpCode.VectorAdd, a, b, destination, 0f))
                     return;
@@ -908,6 +1008,10 @@ public static unsafe class GpuMlAccelerator
                 HipMlBackend.Instance.VectorFma(a, b, destination, scalar);
                 return;
 
+            case GpuTarget.Metal:
+                MetalMlBackend.Instance.VectorFma(a, b, destination, scalar);
+                return;
+
             case GpuTarget.DualGpu:
                 if (!IsNvidiaAvailable || !IsAmdAvailable)
                     throw new PlatformNotSupportedException($"GpuTarget.DualGpu requires both NVIDIA CUDA and AMD HIP.");
@@ -916,6 +1020,16 @@ public static unsafe class GpuMlAccelerator
 
             case GpuTarget.Auto:
                 if (count == 0) return;
+                if (OperatingSystem.IsMacOS())
+                {
+                    if (count >= MetalVectorAutoThreshold && IsMetalAvailable)
+                    {
+                        try { MetalMlBackend.Instance.VectorFma(a, b, destination, scalar); return; }
+                        catch { }
+                    }
+                    VectorFmaSimd(a, b, destination, scalar);
+                    return;
+                }
                 if (count >= RingBufferAutoThreshold && IsNvidiaAvailable &&
                     TryExecuteRingBufferVectorOp(TaskOpCode.VectorFma, a, b, destination, scalar))
                     return;
