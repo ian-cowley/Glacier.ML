@@ -2,6 +2,16 @@
 
 All notable changes to `Glacier.ML` are documented here.
 
+## v2.1.0 (2026-12-21)
+
+- **Apple Silicon Metal 4 Backend:** Added `MetalMlBackend.cs` with MSL kernels (`kmeans_assign`, `kmeans_reduce`, `gbdt_hist`, `knn_dist_sq`), wired into `GpuMlAccelerator.cs`, `GpuTarget.cs`, `KMeans.cs`, `Hdbscan.cs`, `FastPCA.cs`, `TreeShapExplainer.cs`, `FastLinearRegression.cs`, `FastLogisticRegression.cs`, and `Umap.cs`, with `MetalMlTests.cs`.
+- **NuGet Dependency Bumps:** `Glacier.Gpu` `2.0.0 -> 2.1.0`, `Glacier.Polaris` `1.2.7 -> 1.2.11`.
+- **Verified Apple M6 Benchmarks** (`MTLGPUFamilyApple11`, `macOS 27.3.0`, `.NET 10.0.16`, Release, `DOTNET_GCHeapHardLimit=0x200000000`):
+  - `kmeans_assign_fp32` (`N=65536,K=32,D=64`): `110.72 M pts/s` (`28.34 GB/s`, median `0.5919 ms`).
+  - `kmeans_reduce_fp32` (`N=65536,K=32,D=64`): `65.20 M pts/s` (`16.69 GB/s`, median `1.0052 ms`).
+  - `gbdt_hist_fp32` (`N=65536,bins=256`): `508.03 M rows/s` (`6.604 GB/s`, median `0.1290 ms`).
+  - `knn_dist_sq_fp32` (`Nq=256,Nc=65536,D=64`, sized to avoid a `16 GiB` full matrix): `1,510.5 M pairs/s` (`193.34 GFLOPS`, median `11.1074 ms`).
+
 ## v2.0.1
 
 - Updated upstream `Glacier.Gpu` NuGet dependency to `2.0.0`.
