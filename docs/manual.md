@@ -1,6 +1,6 @@
-# Glacier.ML User Manual (`v2.0.1`)
+# Glacier.ML User Manual (`v2.1.0`)
 
-This manual documents the public API in `Glacier.ML` (`v2.0.1`, targeting `Glacier.Gpu 2.0.0` and `Glacier.Polaris`) as implemented in `src/Glacier.ML`.
+This manual documents the public API in `Glacier.ML` (`v2.1.0`, targeting `Glacier.Gpu 2.1.0` and `Glacier.Polaris`) as implemented in `src/Glacier.ML`.
 
 ---
 

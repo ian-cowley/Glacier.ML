@@ -1,6 +1,6 @@
 # Glacier.ML Architecture
 
-`Glacier.ML` (`v2.0.1`) pairs cache-aligned in-memory matrix layouts with hardware-specific SIMD and dual NVIDIA CUDA + AMD ROCm/HIP kernels (via `Glacier.Gpu 2.0.0`) so classical and tabular estimators train and explain without Python marshaling or per-prediction heap allocations.
+`Glacier.ML` (`v2.1.0`) pairs cache-aligned in-memory matrix layouts with hardware-specific SIMD and multi-vendor NVIDIA CUDA, AMD ROCm/HIP, and Apple Silicon Metal 4 kernels (via `Glacier.Gpu 2.1.0`) so classical and tabular estimators train and explain without Python marshaling or per-prediction heap allocations.
 
 ---
 
@@ -25,8 +25,8 @@ flowchart LR
     FM --> Tree["GbdtCoreEngine (BinnedFeatureStore) / FastRandomForest / TreeShapExplainer"]
     FM --> Unsup["KMeans / MiniBatchKMeans / Hdbscan / IsolationForest / Umap / TSne"]
     Tree -->|GpuTarget.Cpu / Auto| SIMD["AVX-512 Histogram Subtraction & LinearTreeSHAP"]
-    Tree -->|GpuTarget.Nvidia / Amd / DualGpu| GPU["GpuMlAccelerator / CudaMlBackend / HipMlBackend (Glacier.Gpu 2.0.0)"]
-    Unsup -->|GpuTarget.Nvidia / Amd / DualGpu| GPU
+    Tree -->|GpuTarget.Nvidia / Amd / Metal / DualGpu| GPU["GpuMlAccelerator / CudaMlBackend / HipMlBackend / MetalMlBackend (Glacier.Gpu 2.1.0)"]
+    Unsup -->|GpuTarget.Nvidia / Amd / Metal / DualGpu| GPU
 ```
 
 ---
@@ -55,10 +55,10 @@ flowchart LR
 
 ---
 
-## Dual NVIDIA CUDA + AMD ROCm/HIP Backends (`Glacier.Gpu 2.0.0`)
+## NVIDIA CUDA, AMD ROCm/HIP & Apple Metal 4 Backends (`Glacier.Gpu 2.1.0`)
 
-`CudaMlBackend`, `HipMlBackend`, and `GpuMlAccelerator` target `Glacier.Gpu 2.0.0` (`CuDriver` + `AmdRdnaEngine`/`HipDriver`) with embedded PTX (`glacier_ml_kernels.ptx`) and AMD COv5 HSACO (`glacier_ml_kernels.hsaco` for `gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`, `gfx90a`, `gfx942`, `gfx950`) featuring 64-bit indexing and Wave32/Wave64 safety:
+`CudaMlBackend`, `HipMlBackend`, `MetalMlBackend`, and `GpuMlAccelerator` target `Glacier.Gpu 2.1.0` (`CuDriver`, `AmdRdnaEngine`/`HipDriver`, and `MetalDriver.NativeRuntime`) with embedded PTX (`glacier_ml_kernels.ptx`), AMD COv5 HSACO (`glacier_ml_kernels.hsaco` for `gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`, `gfx90a`, `gfx942`, `gfx950`), and runtime-compiled Metal Shading Language kernels over zero-copy `MTLResourceStorageModeShared` UMA:
 
 - Device-resident `KMeans` E/M loops and `DualGpu` workload sharding.
 - GPU GBDT histograms (`gbdt_hist_fp32`), GPU k-NN distances (`knn_dist_sq_fp32`), GPU batch TreeSHAP (`treeshap_leaf_fp32`, `5.22x` speedup on RTX 4060 for 20k batch), and `PersistentRingBuffer` vector ops (`VectorAdd`, `VectorFma`).
-- Explicit `GpuTarget.Nvidia`, `GpuTarget.Amd`, and `GpuTarget.DualGpu` requests fail loudly with `PlatformNotSupportedException` / `NotSupportedException` when requested hardware is absent rather than silently falling back to CPU.
+- Explicit `GpuTarget.Nvidia`, `GpuTarget.Amd`, `GpuTarget.Metal`, and `GpuTarget.DualGpu` requests fail loudly with `PlatformNotSupportedException` / `NotSupportedException` when requested hardware is absent rather than silently falling back to CPU.

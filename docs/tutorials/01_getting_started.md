@@ -1,6 +1,6 @@
 # Tutorial 01: Getting Started with Glacier.ML
 
-This tutorial walks through training a histogram gradient-boosted classifier (`v2.0.1`, targeting `Glacier.Gpu 2.0.0` and `Glacier.Polaris`), computing `0.0 B/op` `LinearTreeSHAP` explanations, and clustering a `Glacier.Polaris` `DataFrame` without copying float columns.
+This tutorial walks through training a histogram gradient-boosted classifier (`v2.1.0`, targeting `Glacier.Gpu 2.1.0` and `Glacier.Polaris`), computing `0.0 B/op` `LinearTreeSHAP` explanations, and clustering a `Glacier.Polaris` `DataFrame` without copying float columns.
 
 ## Prerequisites
 
@@ -89,5 +89,5 @@ Run `dotnet run -c Release`, or try the bundled demo (`dotnet run --project samp
 
 - Continue to [Tutorial 02: Glacier.ML v2.0 Deep Dive](02_v2_deep_dive.md) for GOSS/EFB/Oblivious GBDT, `0 B/op` `TreeShapExplainer`, `MlPipeline`, HPO, `GlacierModelSerializer`, and `GpuTarget` rules.
 - Read the [User Manual](../manual.md) for `FastGradientBoostedRegressor`, `MlPipeline<TModel>`, `CrossValidator`, `HyperparameterSearch`, `Hdbscan`, `IsolationForest`, and `GpuTarget` flags.
-- Inspect [Architecture](../architecture.md) for `BinnedFeatureStore`, `GbdtCoreEngine`, `CudaMlBackend`, and `HipMlBackend` (`Glacier.Gpu 2.0.0`).
-- Check [Benchmarks](../benchmarks.md) for `v2.0` AVX-512, RTX 4060 CUDA, and Radeon 890M ROCm/HIP measurements.
+- Inspect [Architecture](../architecture.md) for `BinnedFeatureStore`, `GbdtCoreEngine`, `CudaMlBackend`, `HipMlBackend`, and `MetalMlBackend` (`Glacier.Gpu 2.1.0`).
+- Check [Benchmarks](../benchmarks.md) for `v2.1.0` AVX-512, ARM64 NEON, RTX 4060 CUDA, Radeon 890M ROCm/HIP, and Apple M6 Metal 4 measurements.
