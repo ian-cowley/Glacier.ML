@@ -18,14 +18,17 @@ internal sealed unsafe class MetalMlBackend : IMlGpuBackend
     private const int ThreadExecutionWidthFallback = 32;
     private const int DefaultBlock1D = 256;
     private const int KnnTileDim = 16;
+    private const int KnnBlockTile = 64;
+    private const long MaxKnnCacheBytes = 80L * 1024 * 1024;
 
     // Runtime-compiled MSL ports of ALL 7 kernels in src/Glacier.ML/Kernels/glacier_ml_kernels.cu.
     // Strict Apple Silicon invariants:
     // - No `double` types anywhere in MSL.
     // - Matching vector ranks on grid/threadgroup attributes (uint for 1D, uint2 for 2D).
     // - Threadgroup memory strictly under 32 KiB:
-    //     gbdt_hist_fp32 : 256*(4+4+4) = 3,072 B
-    //     knn_dist_sq_fp32: 2*16*16*4  = 2,048 B
+    //     kmeans_reduce_fp32 : 2048*4+256*4  = 9,216 B
+    //     gbdt_hist_fp32     : 256*(4+4+4)   = 3,072 B
+    //     knn_dist_sq_fp32   : 2*64*17*4     = 8,704 B
     private const string MslKernelSource = """
 #include <metal_stdlib>
 #include <metal_atomic>
@@ -105,32 +108,52 @@ kernel void kmeans_assign_fp32(
     int bestCluster = 0;
     float bestDist = 3.402823466e+38f;
 
-    for (uint c = 0u; c < p.k; c++) {
-        ulong cBase = (ulong)c * (ulong)p.d;
-        float dist = 0.0f;
-        uint j = 0u;
-        for (; j + 3u < p.d; j += 4u) {
-            float d0 = samples[xBase + j + 0u] - centroids[cBase + j + 0u];
-            float d1 = samples[xBase + j + 1u] - centroids[cBase + j + 1u];
-            float d2 = samples[xBase + j + 2u] - centroids[cBase + j + 2u];
-            float d3 = samples[xBase + j + 3u] - centroids[cBase + j + 3u];
-            dist = fma(d0, d0, dist);
-            dist = fma(d1, d1, dist);
-            dist = fma(d2, d2, dist);
-            dist = fma(d3, d3, dist);
+    if ((p.d & 3u) == 0u) {
+        uint d4 = p.d >> 2;
+        device const float4* x4 = (device const float4*)(samples + xBase);
+        for (uint c = 0u; c < p.k; c++) {
+            device const float4* c4 = (device const float4*)(centroids + (ulong)c * (ulong)p.d);
+            float4 dist4 = float4(0.0f);
+            for (uint j = 0u; j < d4; j++) {
+                float4 dj = x4[j] - c4[j];
+                dist4 = fma(dj, dj, dist4);
+            }
+            float dist = (dist4.x + dist4.y) + (dist4.z + dist4.w);
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestCluster = (int)c;
+            }
         }
-        for (; j < p.d; j++) {
-            float dj = samples[xBase + j] - centroids[cBase + j];
-            dist = fma(dj, dj, dist);
-        }
-        if (dist < bestDist) {
-            bestDist = dist;
-            bestCluster = (int)c;
+    } else {
+        for (uint c = 0u; c < p.k; c++) {
+            ulong cBase = (ulong)c * (ulong)p.d;
+            float dist = 0.0f;
+            uint j = 0u;
+            for (; j + 3u < p.d; j += 4u) {
+                float d0 = samples[xBase + j + 0u] - centroids[cBase + j + 0u];
+                float d1 = samples[xBase + j + 1u] - centroids[cBase + j + 1u];
+                float d2 = samples[xBase + j + 2u] - centroids[cBase + j + 2u];
+                float d3 = samples[xBase + j + 3u] - centroids[cBase + j + 3u];
+                dist = fma(d0, d0, dist);
+                dist = fma(d1, d1, dist);
+                dist = fma(d2, d2, dist);
+                dist = fma(d3, d3, dist);
+            }
+            for (; j < p.d; j++) {
+                float dj = samples[xBase + j] - centroids[cBase + j];
+                dist = fma(dj, dj, dist);
+            }
+            if (dist < bestDist) {
+                bestDist = dist;
+                bestCluster = (int)c;
+            }
         }
     }
 
     assignments[tid] = bestCluster;
 }
+
+inline void tg_atomic_add_float(threadgroup atomic_uint* addr, float val);
 
 kernel void kmeans_reduce_fp32(
     device const float* samples [[buffer(0)]],
@@ -138,17 +161,62 @@ kernel void kmeans_reduce_fp32(
     device atomic_float* centroidSums [[buffer(2)]],
     device atomic_int* clusterCounts [[buffer(3)]],
     constant KMeansParams& p [[buffer(4)]],
+    uint lid [[thread_index_in_threadgroup]],
+    uint tgSize [[threads_per_threadgroup]],
     uint tid [[thread_position_in_grid]],
     uint totalThreads [[threads_per_grid]])
 {
-    for (uint r = tid; r < p.n; r += totalThreads) {
-        int c = assignments[r];
-        if ((uint)c < p.k) {
-            atomic_fetch_add_explicit(&clusterCounts[c], 1, memory_order_relaxed);
-            ulong xBase = (ulong)r * (ulong)p.d;
-            ulong dstBase = (ulong)c * (ulong)p.d;
-            for (uint j = 0u; j < p.d; j++) {
-                atomic_fetch_add_explicit(&centroidSums[dstBase + j], samples[xBase + j], memory_order_relaxed);
+    threadgroup atomic_uint s_sums[2048];
+    threadgroup atomic_int s_counts[256];
+
+    uint totalFloats = p.k * p.d;
+    bool useShared = (p.k > 0u && p.k <= 256u && totalFloats > 0u && totalFloats <= 2048u);
+
+    if (useShared) {
+        for (uint i = lid; i < p.k; i += tgSize) {
+            atomic_store_explicit(&s_counts[i], 0, memory_order_relaxed);
+        }
+        for (uint i = lid; i < totalFloats; i += tgSize) {
+            atomic_store_explicit(&s_sums[i], 0u, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for (uint r = tid; r < p.n; r += totalThreads) {
+            int c = assignments[r];
+            if ((uint)c < p.k) {
+                atomic_fetch_add_explicit(&s_counts[c], 1, memory_order_relaxed);
+                ulong xBase = (ulong)r * (ulong)p.d;
+                uint dstBase = (uint)c * p.d;
+                for (uint j = 0u; j < p.d; j++) {
+                    tg_atomic_add_float(&s_sums[dstBase + j], samples[xBase + j]);
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for (uint c = lid; c < p.k; c += tgSize) {
+            int cnt = atomic_load_explicit(&s_counts[c], memory_order_relaxed);
+            if (cnt != 0) {
+                atomic_fetch_add_explicit(&clusterCounts[c], cnt, memory_order_relaxed);
+                uint srcBase = c * p.d;
+                for (uint j = 0u; j < p.d; j++) {
+                    float val = as_type<float>(atomic_load_explicit(&s_sums[srcBase + j], memory_order_relaxed));
+                    if (val != 0.0f) {
+                        atomic_fetch_add_explicit(&centroidSums[(ulong)c * (ulong)p.d + j], val, memory_order_relaxed);
+                    }
+                }
+            }
+        }
+    } else {
+        for (uint r = tid; r < p.n; r += totalThreads) {
+            int c = assignments[r];
+            if ((uint)c < p.k) {
+                atomic_fetch_add_explicit(&clusterCounts[c], 1, memory_order_relaxed);
+                ulong xBase = (ulong)r * (ulong)p.d;
+                ulong dstBase = (ulong)c * (ulong)p.d;
+                for (uint j = 0u; j < p.d; j++) {
+                    atomic_fetch_add_explicit(&centroidSums[dstBase + j], samples[xBase + j], memory_order_relaxed);
+                }
             }
         }
     }
@@ -211,6 +279,8 @@ kernel void gbdt_hist_fp32(
     }
 }
 
+// 64x64 output tile per 16x16 (256-thread) threadgroup, 4x4 register blocking per thread.
+// Threadgroup memory: 2 * 64 * 17 * 4 = 8,704 B (< 32 KiB).
 kernel void knn_dist_sq_fp32(
     device const float* queries [[buffer(0)]],
     device const float* corpus [[buffer(1)]],
@@ -219,38 +289,75 @@ kernel void knn_dist_sq_fp32(
     uint2 tgp [[threadgroup_position_in_grid]],
     uint2 lid [[thread_position_in_threadgroup]])
 {
-    threadgroup float s_q[16][16];
-    threadgroup float s_c[16][16];
+    threadgroup float s_q[64][17];
+    threadgroup float s_c[64][17];
 
     uint tx = lid.x;
     uint ty = lid.y;
-    uint qIdx = tgp.y * 16u + ty;
-    uint cIdx = tgp.x * 16u + tx;
+    uint linear = ty * 16u + tx;
+    uint qBlockBase = tgp.y * 64u;
+    uint cBlockBase = tgp.x * 64u;
 
-    float acc = 0.0f;
+    float acc[4][4];
+    for (uint r = 0u; r < 4u; r++)
+        for (uint c = 0u; c < 4u; c++)
+            acc[r][c] = 0.0f;
+
+    uint loadRow = linear >> 2;        // 0..63
+    uint loadColBase = (linear & 3u) << 2; // 0, 4, 8, 12
+
     for (uint baseD = 0u; baseD < p.d; baseD += 16u) {
-        uint qCol = baseD + tx;
-        uint cCol = baseD + ty;
-        s_q[ty][tx] = (qIdx < p.nQueries && qCol < p.d)
-            ? queries[(ulong)(p.queryOffset + qIdx) * (ulong)p.d + qCol]
-            : 0.0f;
-        s_c[ty][tx] = (cIdx < p.nCorpus && cCol < p.d)
-            ? corpus[(ulong)cIdx * (ulong)p.d + cCol]
-            : 0.0f;
+        uint kEnd = min(16u, p.d - baseD);
+        uint gQ = qBlockBase + loadRow;
+        uint gC = cBlockBase + loadRow;
+        for (uint u = 0u; u < 4u; u++) {
+            uint kOff = loadColBase + u;
+            s_q[loadRow][kOff] = (gQ < p.nQueries && kOff < kEnd)
+                ? queries[(ulong)(p.queryOffset + gQ) * (ulong)p.d + baseD + kOff]
+                : 0.0f;
+            s_c[loadRow][kOff] = (gC < p.nCorpus && kOff < kEnd)
+                ? corpus[(ulong)gC * (ulong)p.d + baseD + kOff]
+                : 0.0f;
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        if (qIdx < p.nQueries && cIdx < p.nCorpus) {
-            uint kEnd = (p.d - baseD < 16u) ? (p.d - baseD) : 16u;
-            for (uint k = 0u; k < kEnd; k++) {
-                float diff = s_q[ty][k] - s_c[k][tx];
-                acc = fma(diff, diff, acc);
+        for (uint k = 0u; k < kEnd; k++) {
+            float qr[4];
+            float cc[4];
+            qr[0] = s_q[ty * 4u + 0u][k];
+            qr[1] = s_q[ty * 4u + 1u][k];
+            qr[2] = s_q[ty * 4u + 2u][k];
+            qr[3] = s_q[ty * 4u + 3u][k];
+            cc[0] = s_c[tx * 4u + 0u][k];
+            cc[1] = s_c[tx * 4u + 1u][k];
+            cc[2] = s_c[tx * 4u + 2u][k];
+            cc[3] = s_c[tx * 4u + 3u][k];
+
+            for (uint r = 0u; r < 4u; r++) {
+                float d0 = qr[r] - cc[0];
+                float d1 = qr[r] - cc[1];
+                float d2 = qr[r] - cc[2];
+                float d3 = qr[r] - cc[3];
+                acc[r][0] = fma(d0, d0, acc[r][0]);
+                acc[r][1] = fma(d1, d1, acc[r][1]);
+                acc[r][2] = fma(d2, d2, acc[r][2]);
+                acc[r][3] = fma(d3, d3, acc[r][3]);
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    if (qIdx < p.nQueries && cIdx < p.nCorpus) {
-        outDistSq[(ulong)qIdx * (ulong)p.nCorpus + cIdx] = acc;
+    for (uint r = 0u; r < 4u; r++) {
+        uint qIdx = qBlockBase + ty * 4u + r;
+        if (qIdx < p.nQueries) {
+            ulong rowBase = (ulong)qIdx * (ulong)p.nCorpus;
+            for (uint c = 0u; c < 4u; c++) {
+                uint cIdx = cBlockBase + tx * 4u + c;
+                if (cIdx < p.nCorpus) {
+                    outDistSq[rowBase + cIdx] = acc[r][c];
+                }
+            }
+        }
     }
 }
 
@@ -394,6 +501,14 @@ kernel void treeshap_leaf_fp32(
     internal static readonly MetalMlBackend Instance = new();
 
     private readonly Lock _initLock = new();
+    private readonly Lock _knnCacheLock = new();
+    private IntPtr _knnBufQ;
+    private nuint _knnCapQ;
+    private IntPtr _knnBufC;
+    private nuint _knnCapC;
+    private IntPtr _knnBufOut;
+    private nuint _knnCapOut;
+
     private volatile bool _initialized;
     private volatile bool _available;
     private string? _initError;
@@ -553,6 +668,12 @@ kernel void treeshap_leaf_fp32(
 
         try
         {
+            lock (_knnCacheLock)
+            {
+                ReleaseIfNonZero(rt, ref _knnBufOut); _knnCapOut = 0;
+                ReleaseIfNonZero(rt, ref _knnBufC); _knnCapC = 0;
+                ReleaseIfNonZero(rt, ref _knnBufQ); _knnCapQ = 0;
+            }
             ReleaseIfNonZero(rt, ref _psoTreeShapLeaf);
             ReleaseIfNonZero(rt, ref _psoKnnDistSq);
             ReleaseIfNonZero(rt, ref _psoGbdtHist);
@@ -903,9 +1024,82 @@ kernel void treeshap_leaf_fp32(
         int qLen = checked((queryOffset + nQueries) * d);
         int cLen = checked(nCorpus * d);
         int outLen = checked(nQueries * nCorpus);
+        nuint bytesQ = checked((nuint)((long)qLen * sizeof(float)));
+        nuint bytesC = checked((nuint)((long)cLen * sizeof(float)));
         nuint bytesOut = checked((nuint)((long)outLen * sizeof(float)));
 
-        IntPtr bufQ = 0, bufC = 0, bufOut = 0, cmdBuf = 0, enc = 0;
+        bool useCache = ((long)bytesQ + (long)bytesC + (long)bytesOut) <= MaxKnnCacheBytes;
+
+        if (useCache)
+        {
+            lock (_knnCacheLock)
+            {
+                IntPtr cmdBuf = 0, enc = 0;
+                try
+                {
+                    if (_knnBufQ == 0 || _knnCapQ < bytesQ)
+                    {
+                        ReleaseIfNonZero(rt, ref _knnBufQ);
+                        _knnBufQ = rt.CreateSharedBuffer(_device, bytesQ);
+                        _knnCapQ = bytesQ;
+                    }
+                    if (_knnBufC == 0 || _knnCapC < bytesC)
+                    {
+                        ReleaseIfNonZero(rt, ref _knnBufC);
+                        _knnBufC = rt.CreateSharedBuffer(_device, bytesC);
+                        _knnCapC = bytesC;
+                    }
+                    if (_knnBufOut == 0 || _knnCapOut < bytesOut)
+                    {
+                        ReleaseIfNonZero(rt, ref _knnBufOut);
+                        _knnBufOut = rt.CreateSharedBuffer(_device, bytesOut);
+                        _knnCapOut = bytesOut;
+                    }
+
+                    // Keep total cached bytes within hard cap.
+                    if ((long)(_knnCapQ + _knnCapC + _knnCapOut) > MaxKnnCacheBytes)
+                    {
+                        ReleaseIfNonZero(rt, ref _knnBufQ); _knnCapQ = 0;
+                        ReleaseIfNonZero(rt, ref _knnBufC); _knnCapC = 0;
+                        ReleaseIfNonZero(rt, ref _knnBufOut); _knnCapOut = 0;
+                        _knnBufQ = rt.CreateSharedBuffer(_device, bytesQ); _knnCapQ = bytesQ;
+                        _knnBufC = rt.CreateSharedBuffer(_device, bytesC); _knnCapC = bytesC;
+                        _knnBufOut = rt.CreateSharedBuffer(_device, bytesOut); _knnCapOut = bytesOut;
+                    }
+
+                    queries.Slice(0, qLen).CopyTo(new Span<float>((void*)rt.GetBufferContents(_knnBufQ), qLen));
+                    corpus.Slice(0, cLen).CopyTo(new Span<float>((void*)rt.GetBufferContents(_knnBufC), cLen));
+
+                    var p = new KnnParams((uint)nQueries, (uint)nCorpus, (uint)d, (uint)queryOffset);
+                    cmdBuf = rt.CreateCommandBuffer(_queue);
+                    enc = rt.CreateComputeCommandEncoder(cmdBuf);
+                    rt.SetComputePipelineState(enc, _psoKnnDistSq);
+                    rt.SetBuffer(enc, _knnBufQ, 0, 0);
+                    rt.SetBuffer(enc, _knnBufC, 0, 1);
+                    rt.SetBuffer(enc, _knnBufOut, 0, 2);
+                    rt.SetBytes(enc, AsBytes(in p), 3);
+
+                    uint gridX = (uint)((nCorpus + KnnBlockTile - 1) / KnnBlockTile);
+                    uint gridY = (uint)((nQueries + KnnBlockTile - 1) / KnnBlockTile);
+                    rt.DispatchThreadgroups(enc, MTLSize.Create2D(gridX, gridY), MTLSize.Create2D(KnnTileDim, KnnTileDim));
+                    rt.EndEncoding(enc);
+                    rt.ReleaseObject(enc); enc = 0;
+
+                    rt.Commit(cmdBuf);
+                    rt.WaitUntilCompleted(cmdBuf);
+
+                    new ReadOnlySpan<float>((void*)rt.GetBufferContents(_knnBufOut), outLen).CopyTo(outDistSq);
+                    return;
+                }
+                finally
+                {
+                    if (enc != 0) rt.ReleaseObject(enc);
+                    if (cmdBuf != 0) rt.ReleaseObject(cmdBuf);
+                }
+            }
+        }
+
+        IntPtr bufQ = 0, bufC = 0, bufOut = 0, cmdBufT = 0, encT = 0;
         try
         {
             bufQ = rt.CreateSharedBufferWithBytes(_device, MemoryMarshal.AsBytes(queries.Slice(0, qLen)));
@@ -913,29 +1107,29 @@ kernel void treeshap_leaf_fp32(
             bufOut = rt.CreateSharedBuffer(_device, bytesOut);
 
             var p = new KnnParams((uint)nQueries, (uint)nCorpus, (uint)d, (uint)queryOffset);
-            cmdBuf = rt.CreateCommandBuffer(_queue);
-            enc = rt.CreateComputeCommandEncoder(cmdBuf);
-            rt.SetComputePipelineState(enc, _psoKnnDistSq);
-            rt.SetBuffer(enc, bufQ, 0, 0);
-            rt.SetBuffer(enc, bufC, 0, 1);
-            rt.SetBuffer(enc, bufOut, 0, 2);
-            rt.SetBytes(enc, AsBytes(in p), 3);
+            cmdBufT = rt.CreateCommandBuffer(_queue);
+            encT = rt.CreateComputeCommandEncoder(cmdBufT);
+            rt.SetComputePipelineState(encT, _psoKnnDistSq);
+            rt.SetBuffer(encT, bufQ, 0, 0);
+            rt.SetBuffer(encT, bufC, 0, 1);
+            rt.SetBuffer(encT, bufOut, 0, 2);
+            rt.SetBytes(encT, AsBytes(in p), 3);
 
-            uint gridX = (uint)((nCorpus + KnnTileDim - 1) / KnnTileDim);
-            uint gridY = (uint)((nQueries + KnnTileDim - 1) / KnnTileDim);
-            rt.DispatchThreadgroups(enc, MTLSize.Create2D(gridX, gridY), MTLSize.Create2D(KnnTileDim, KnnTileDim));
-            rt.EndEncoding(enc);
-            rt.ReleaseObject(enc); enc = 0;
+            uint gridX = (uint)((nCorpus + KnnBlockTile - 1) / KnnBlockTile);
+            uint gridY = (uint)((nQueries + KnnBlockTile - 1) / KnnBlockTile);
+            rt.DispatchThreadgroups(encT, MTLSize.Create2D(gridX, gridY), MTLSize.Create2D(KnnTileDim, KnnTileDim));
+            rt.EndEncoding(encT);
+            rt.ReleaseObject(encT); encT = 0;
 
-            rt.Commit(cmdBuf);
-            rt.WaitUntilCompleted(cmdBuf);
+            rt.Commit(cmdBufT);
+            rt.WaitUntilCompleted(cmdBufT);
 
             new ReadOnlySpan<float>((void*)rt.GetBufferContents(bufOut), outLen).CopyTo(outDistSq);
         }
         finally
         {
-            if (enc != 0) rt.ReleaseObject(enc);
-            if (cmdBuf != 0) rt.ReleaseObject(cmdBuf);
+            if (encT != 0) rt.ReleaseObject(encT);
+            if (cmdBufT != 0) rt.ReleaseObject(cmdBufT);
             if (bufOut != 0) rt.ReleaseObject(bufOut);
             if (bufC != 0) rt.ReleaseObject(bufC);
             if (bufQ != 0) rt.ReleaseObject(bufQ);
