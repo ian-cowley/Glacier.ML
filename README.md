@@ -9,10 +9,10 @@
 [![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 [![Glacier Ecosystem](https://img.shields.io/badge/Glacier-Ecosystem-0891b2.svg)](https://github.com/ian-cowley/Glacier.Ecosystem)
 
-`Glacier.ML` (`v2.0.0`) brings modern classical & tabular machine learning directly into C# and .NET 10+ with Native AOT zero-reflection execution, SIMD AVX-512/AVX2/NEON vectorization, and honest dual NVIDIA CUDA + AMD ROCm/HIP hardware acceleration:
+`Glacier.ML` (`v2.1.0`) brings modern classical & tabular machine learning directly into C# and .NET 10+ with Native AOT zero-reflection execution, SIMD AVX-512/AVX2/ARM64 NEON vectorization, and honest multi-vendor NVIDIA CUDA, AMD ROCm/HIP, and Apple Metal 4 (`Apple11`) hardware acceleration:
 
-- **Histogram GBDT (`FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`):** Zero-copy quantile binning, AVX-512 histogram subtraction, LightGBM GOSS & Exclusive Feature Bundling (EFB), optimal $O(K \log K)$ categorical splits, CatBoost-style symmetric (oblivious) trees, learned `NaN` missing-value branch routing, multiclass softmax, L2/Huber/Quantile Pinball objectives, and CUDA/HIP histogram kernels (`gbdt_hist_fp32`).
-- **Dual-GPU Backends (`GpuMlAccelerator`, `CudaMlBackend`, `HipMlBackend`):** Bare-metal NVIDIA CUDA PTX + AMD ROCm/HIP COv5 `.hsaco` (`gfx1100`, `gfx1150`, `gfx1200/1201`, `gfx90a`, `gfx942`, `gfx950`) via `Glacier.Gpu`, plus `DualGpu` workload sharding. Explicit `Nvidia`/`Amd`/`DualGpu` requests fail loudly if unavailable—never masking silent CPU fallback.
+- **Histogram GBDT (`FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`):** Zero-copy quantile binning, AVX-512/NEON histogram subtraction, LightGBM GOSS & Exclusive Feature Bundling (EFB), optimal $O(K \log K)$ categorical splits, CatBoost-style symmetric (oblivious) trees, learned `NaN` missing-value branch routing, multiclass softmax, L2/Huber/Quantile Pinball objectives, and CUDA/HIP/Metal histogram kernels (`gbdt_hist_fp32`).
+- **Multi-GPU Backends (`GpuMlAccelerator`, `CudaMlBackend`, `HipMlBackend`, `MetalMlBackend`):** Bare-metal NVIDIA CUDA PTX, AMD ROCm/HIP COv5 `.hsaco` (`gfx1100`, `gfx1150`, `gfx1200/1201`, `gfx90a`, `gfx942`, `gfx950`), and Apple Silicon Metal 4 (`Apple11` zero-copy `MTLResourceStorageModeShared` UMA) via `Glacier.Gpu` (`v2.1.0`), plus `DualGpu` workload sharding. Explicit `Nvidia`/`Amd`/`Metal`/`DualGpu` requests fail loudly if unavailable—never masking silent CPU fallback.
 - **Explainability, Linear & Calibration:** Exact `0.0 B/op` polynomial `LinearTreeSHAP` (`TreeShapExplainer`, CPU + GPU batch `treeshap_leaf_fp32`), `PermutationImportance`, `OrderedTargetEncoder`, `ElasticNetRegression` (Ridge/Lasso/ElasticNet with GAP safe screening), `MultiClassLogisticRegression`, `QuantileLinearRegression`, L-BFGS `FastLogisticRegression`, and `ResidualLogisticRegression`.
 - **Pipelines, HPO & Unsupervised ML:** Zero-reflection `MlPipeline<TModel>`, `KFold`/`StratifiedKFold`/`TimeSeriesSplit` CV, `HalvingSearchCV` & `BayesianTpeSearch`, `SimpleImputer`, `RobustScaler`, `OrdinalEncoder`, `KMeans` / `MiniBatchKMeans`, `Hdbscan`, `IsolationForest` (axis + Extended EIF), `RandomizedPCA`, `Umap`, `TSne`, and AOT `GlacierModelSerializer`.
 
@@ -84,18 +84,22 @@ var pca = df.FitPCA(["f1", "f2", "f3"], nComponents: 2);
 | Area | Estimators & Tools | Mechanics |
 | :--- | :--- | :--- |
 | **Tabular Interop & Pipelines** | `FeatureMatrix`, `PolarisExtensions`, `MlPipeline<TModel>`, `SimpleImputer`, `StandardScaler`, `RobustScaler`, `MinMaxScaler`, `OneHotEncoder`, `OrdinalEncoder`, `OrderedTargetEncoder` | Zero-copy `ReadOnlyMemory<float>[]` over non-null Polaris columns; AOT-safe pipelines & CV/HPO |
-| **Trees & GBDT** | `FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`, `FastDecisionTree`, `FastDecisionTreeRegressor`, `FastRandomForest`, `FastRandomForestRegressor` | AVX-512 histogram subtraction, GOSS, EFB, $O(K \log K)$ categorical splits, learned `NaN`, symmetric trees, CUDA/HIP |
+| **Trees & GBDT** | `FastGradientBoostedClassifier`, `FastGradientBoostedRegressor`, `FastDecisionTree`, `FastDecisionTreeRegressor`, `FastRandomForest`, `FastRandomForestRegressor` | AVX-512/NEON histogram subtraction, GOSS, EFB, $O(K \log K)$ categorical splits, learned `NaN`, symmetric trees, CUDA/HIP/Metal |
 | **Explainability & Linear** | `TreeShapExplainer`, `PermutationImportance`, `ElasticNetRegression`, `MultiClassLogisticRegression`, `QuantileLinearRegression`, `FastLinearRegression`, `FastLogisticRegression`, `ResidualLogisticRegression` | `0.0 B/op` LinearTreeSHAP (+ GPU batch), GAP safe screening, Cholesky/Jacobi, L-BFGS |
-| **Unsupervised & Dual-GPU** | `KMeans`, `MiniBatchKMeans`, `Hdbscan`, `IsolationForest` (EIF), `FastPCA`, `RandomizedPCA`, `Umap`, `TSne`, `GlacierModelSerializer` | Device-resident CUDA PTX + AMD ROCm/HIP `.hsaco` + DualGpu sharding; zero-reflection binary/JSON save/load |
+| **Unsupervised & Multi-GPU** | `KMeans`, `MiniBatchKMeans`, `Hdbscan`, `IsolationForest` (EIF), `FastPCA`, `RandomizedPCA`, `Umap`, `TSne`, `GlacierModelSerializer` | Device-resident CUDA PTX, AMD ROCm/HIP `.hsaco`, Apple Metal 4 UMA (`MetalMlBackend`), and DualGpu sharding; zero-reflection binary/JSON save/load |
 
-## Benchmarks
+## Benchmarks (`v2.1.0`)
 
-Measured in `Release` on Windows 11 with an AMD Ryzen AI 9 HX 370 (Zen 5 AVX-512), NVIDIA GeForce RTX 4060 Laptop GPU (`8 GB`, `sm_89`), and AMD Radeon 890M (`gfx1150`):
+Measured in `Release` on Windows 11 (`AMD Ryzen AI 9 HX 370`, `NVIDIA GeForce RTX 4060 Laptop GPU` `sm_89`, `AMD Radeon 890M` `gfx1150`) and macOS 27.3 (`Apple M6` 12C ARM64 NEON, 12-core Metal 4 `Apple11`, `32 GiB` UMA):
 
 | Workload | Configuration | Fit / Train | Predict / Batch | Throughput / Notes |
 | :--- | :--- | ---: | ---: | :--- |
+| `KMeans` (Apple M6 ARM64 NEON) | 50k samples, D=10 | **5.24 ms** | **0.130 ms** | **383.4 M/s** Predict (#1 across 5-host fleet; `3.04x` faster than #2) |
 | `KMeans` (CPU AVX-512) | 1M samples, D=8, K=8, 10 iters | 98.381 ms | — | 101.6M samples/s |
 | `KMeans` (CPU / CUDA / HIP / DualGpu) | 100k samples, D=8, K=8, 20 iters | 21.16 / 25.51 / 475.63 / 188.10 ms | 0.67 / 1.62 / 10.34 / 9.93 ms | Device-resident E/M kernels |
+| `MetalMlBackend` (`gbdt_hist_fp32`) | Apple M6 Metal 4 (`N=65,536, bins=256`) | 0.130 ms | — | **504.51 M rows/s** (`6.559 GB/s` UMA) |
+| `MetalMlBackend` (`kmeans_assign` / `reduce`) | Apple M6 Metal 4 (`N=65,536, K=32, D=64`) | 0.515 / 0.536 ms | — | **127.33 / 122.31 M pts/s** (`32.60 / 31.31 GB/s`) |
+| `MetalMlBackend` (`knn_dist_sq_fp32`) | Apple M6 Metal 4 (`Nq=256, Nc=65,536, D=64`) | 8.019 ms | — | **2,092.24 M pairs/s** (`267.81 GFLOPS`) |
 | `FastGradientBoostedClassifier` (v2) | 150k samples, D=16, 30 trees, L=31 | 685.89 ms (CPU) / **515.16 ms** (RTX 4060) / 778.57 ms (890M) | — | RTX 4060 beats 16T Zen 5 |
 | `LinearTreeSHAP` | `ExplainRow` & 20k Batch | — | 60.09 us/row (`0.0 B/op`) | 20k Batch: 91.54 ms (CPU) / **17.53 ms** (RTX 4060, **5.22x**) |
 | `FastRandomForest` / `ElasticNet` | 50k x 8 (20t) / 20k x 128 Lasso | 132.165 ms / 27.44 ms | 52.285 ms (`0.527 us` row) | `0.0 B/op` row inference |
@@ -115,7 +119,7 @@ Reproduce with `dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML
 `Glacier.ML` plugs classical machine learning directly into the [Glacier Ecosystem](https://github.com/ian-cowley/Glacier.Ecosystem):
 
 - [Glacier.Polaris](https://github.com/ian-cowley/Glacier.Polaris) — zero-copy `DataFrame` source for `ToFeatureMatrix` and `Fit*` extensions
-- [Glacier.Gpu](https://github.com/ian-cowley/Glacier.Gpu) — bare-metal CUDA + AMD ROCm/HIP driver dispatch backing `GpuMlAccelerator`
+- [Glacier.Gpu](https://github.com/ian-cowley/Glacier.Gpu) — bare-metal CUDA, AMD ROCm/HIP, and Apple Metal 4 driver dispatch backing `GpuMlAccelerator`
 - [Glacier.Sci](https://github.com/ian-cowley/Glacier.Sci) — statistics, signal transforms, and optimization primitives
 - [Glacier.Data](https://github.com/ian-cowley/Glacier.Data) — deep-learning data loaders and training loops for neural models
 

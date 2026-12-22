@@ -1,17 +1,13 @@
-# Glacier.ML Empirical Benchmarks (`v2.0.0`)
+# Glacier.ML Empirical Benchmarks (`v2.1.0`)
 
-All measurements on this page were executed directly in `Release` mode (`-c Release`) using `benchmarks/Glacier.ML.Benchmarks`.
+All measurements on this page were executed directly in `Release` mode (`-c Release`) using `benchmarks/Glacier.ML.Benchmarks` and the Apple Silicon M6 hardware suite.
 
 ---
 
-## Reference Workstation
+## Reference Workstations
 
-- **CPU:** AMD Ryzen AI 9 HX 370 (12C/24T Zen 5, AVX-512F + AVX2)
-- **Discrete GPU:** NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM, `sm_89`)
-- **Integrated GPU:** AMD Radeon(TM) 890M Graphics (RDNA 3.5, `gfx1150` COv5 `.hsaco`)
-- **RAM:** 31 GB
-- **OS:** Windows 11 (`10.0.26300.0`)
-- **Runtime:** `.NET 10.0.16` (Release x64)
+- **Windows 11 Workstation:** AMD Ryzen AI 9 HX 370 (12C/24T Zen 5, AVX-512F + AVX2), NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM, `sm_89`), AMD Radeon(TM) 890M Graphics (RDNA 3.5, `gfx1150` COv5 `.hsaco`), 31 GB RAM, Windows 11 (`10.0.26300.0`), `.NET 10.0.16` (Release x64).
+- **Apple Silicon M6 Mac Mini:** Apple M6 (12 cores: 2 Super + 4 Performance + 6 Efficiency, `AdvSimd.Arm64`), 12-core Apple M6 GPU (`MTLGPUFamilyApple11`, `SupportsMetal4=True`), `32 GiB` Unified Memory (`MTLResourceStorageModeShared`), `macOS 27.3.0` (`Arm64`), `.NET 10.0.16` (Release Arm64).
 
 ---
 
@@ -69,7 +65,7 @@ dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.cspr
 
 ---
 
-## 4. `v2.0.0` Histogram GBDT, LinearTreeSHAP & Extended Suite
+## 4. Histogram GBDT, LinearTreeSHAP & Extended Suite (`Windows 11 x64`)
 
 | Workload | Configuration / Backend | Elapsed Time | Notes / Speedup |
 | :--- | :--- | ---: | :--- |
@@ -91,3 +87,28 @@ dotnet run --project benchmarks/Glacier.ML.Benchmarks/Glacier.ML.Benchmarks.cspr
 | :--- | ---: | ---: | ---: |
 | Scalar Accumulation Loop | 1.077 ms | 928,849,221 elems/s | 1.00x |
 | `HistogramKernels.BuildHistogram` (4-Way Unrolled) | 0.704 ms | 1,419,609,636 elems/s | 1.53x |
+
+---
+
+## 6. Apple Silicon M6 — ARM64 NEON & Metal 4 (`Apple11`) Benchmarks (`v2.1.0`)
+
+### Cross-Machine Fleet K-Means CPU SIMD (`50k x 10`)
+
+| Machine | CPU / Backend | `KMeans.Fit` (`50k x 10`) | `KMeans.Predict` Throughput | Notes |
+| :--- | :--- | ---: | ---: | :--- |
+| **Apple M6** (`macOS 27.3`, 32 GiB UMA) | 12C ARM64 NEON (`AdvSimd.Arm64`) | **`5.24 ms`** | **`383.4 M/s`** (`0.130 ms`) | **#1 across 5-host fleet** (peak `410.8 M/s`, `3.04x` faster than #2) |
+| **MinisForum64** (6900HX 8C/16T, Win11) | Zen 3+ AVX2 | `6.57 ms` | `126.0 M/s` (`0.40 ms`) | #2 fleet host |
+| **Beast** (R5 5500 6C/12T, Win11) | Zen 3 AVX2 | `7.83 ms` | `94.2 M/s` (`0.53 ms`) | — |
+| **Host Laptop** (HX 370 12C/24T, Win11) | Zen 5 AVX-512 | `8.87 ms` | `109.9 M/s` (`0.46 ms`) | — |
+| **EVO-X1 Fedora** (HX 370 12C/24T, Linux) | Zen 5 AVX-512 | `13.61 ms` | `82.0 M/s` (`0.61 ms`) | — |
+
+### Metal 4 GPU Compute Kernels (`MetalMlBackend`, Zero-Copy UMA)
+
+| Kernel | Shape | Warmup / Iters | Median | Mean | p95 | Primary Throughput | Secondary |
+| :--- | :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| `gbdt_hist_fp32` | `N=65,536, bins=256` | 5 / 30 | `0.1299 ms` | `0.1302 ms` | `0.1506 ms` | **`504.51 M rows/s`** | `6.559 GB/s` |
+| `kmeans_assign_fp32` | `N=65,536, K=32, D=64` | 5 / 25 | `0.5147 ms` | `0.7224 ms` | `1.4584 ms` | **`127.33 M pts/s`** | `32.60 GB/s` |
+| `kmeans_reduce_fp32` | `N=65,536, K=32, D=64` | 5 / 25 | `0.5358 ms` | `0.5444 ms` | `0.6100 ms` | **`122.31 M pts/s`** | `31.31 GB/s` |
+| `knn_dist_sq_fp32` | `Nq=256, Nc=65,536, D=64` | 3 / 20 | `8.0188 ms` | `8.1192 ms` | `8.8539 ms` | **`2,092.24 M pairs/s`** | `267.81 GFLOPS` |
+
+*Note: `knn_dist_sq_fp32` uses `Nq=256` against `Nc=65,536` to avoid allocating a `16 GiB` full pairwise matrix.*
